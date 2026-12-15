@@ -1,0 +1,44 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "open-brain-institute",
+  "version": "0.1.7",
+  "description": "Computational neuroscience workflows for the Open Brain Institute platform.",
+  "author": {
+    "name": "Open Brain Institute"
+  },
+  "homepage": "https://www.openbraininstitute.org",
+  "repository": "https://github.com/openbraininstitute/obi-skills",
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Open Brain Institute",
+        "shortDescription": "Model and simulate the brain",
+        "longDescription": "Explore neuronal morphologies, build single-neuron models, and simulate neural circuits in an Open Brain Institute Virtual Lab. Researchers can analyze simulation results and keep a scientific logbook in their OBI project.",
+        "category": "Scientific Research",
+        "websiteURL": "https://www.openbraininstitute.org",
+        "supportURL": "https://www.openbraininstitute.org/contact",
+        "privacyPolicyURL": "https://www.openbraininstitute.org/privacy",
+        "termsOfServiceURL": "https://www.openbraininstitute.org/terms",
+        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/logo.png",
+        "defaultPrompt": [
+          "Show me which neuronal morphologies are available in my OBI project.",
+          "Help me build and simulate a single-neuron model.",
+          "Help me configure a neural circuit experiment."
+        ]
+      },
+      "onboardingSkill": "./skills/connect-obi/SKILL.md",
+      "review": {
+        "prompts": [
+          "Which OBI Virtual Lab and project am I connected to?",
+          "Show me how to extract a connectivity matrix from my circuit.",
+          "Plot the simulated neuronal ATP concentration over time."
+        ]
+      },
+      "publication": {
+        "release_notes": "Adds a portable OpenAI package with OBI sign-in guidance and neuroscience workflows for the production OBI service."
+      }
+    }
+  }
+}

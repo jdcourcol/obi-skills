@@ -56,8 +56,8 @@ Base URLs: `https://staging.cell-a.openbraininstitute.org` / `https://cell-a.ope
 The neurons to include are cell morphologies or ME-models (must be spiny morphologies):
 
 ```
-GET /api/entitycore/cell-morphology?project_id=<project-id>
-GET /api/entitycore/memodel?project_id=<project-id>
+GET /api/entitycore/cell-morphology?authorized_project_id=<project-id>   # your project; use authorized_public=true for public data
+GET /api/entitycore/memodel?authorized_project_id=<project-id>   # your project; use authorized_public=true for public data
 ```
 
 ## Step 1: Generate the Campaign
@@ -103,7 +103,7 @@ GET /api/entitycore/task-config?task_config_type=em_synapse_mapping__config&task
 
 ## Step 3: Estimate Cost (optional)
 
-`POST /api/obi-one/declared/task/estimate` with `{ "task_type": "em_synapse_mapping", "config_id": "<child-config-uuid>" }`.
+`POST /api/obi-one/declared/task/estimate` with `{ "task_type": "em_synapse_mapping", "config_id": "<child-config-uuid>" }`. Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]).
 
 ## Step 4: Launch the Job
 

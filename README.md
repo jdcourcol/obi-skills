@@ -10,6 +10,7 @@ Skills follow the [Agent Skills](https://agentskills.io/) format and live under 
 | [`chat-obi-sandbox-bridge`](./skills/chat-obi-sandbox-bridge/SKILL.md) | Claude Chat ↔ OBI sandbox file bridge |
 | [`circuit-customization`](./skills/circuit-customization/SKILL.md) | Derive a customized circuit from a parent by uploading override files |
 | [`circuit-extraction`](./skills/circuit-extraction/SKILL.md) | Extract a simulatable sub-circuit from a larger SONATA circuit |
+| [`connect-obi`](./skills/connect-obi/SKILL.md) | Sign in to OBI and verify access to a Virtual Lab project |
 | [`connectivity-matrix-extraction`](./skills/connectivity-matrix-extraction/SKILL.md) | Extract a ConnectomeUtilities connectivity matrix from a circuit (in-sandbox) |
 | [`data-integration-api`](./skills/data-integration-api/SKILL.md) | Ingest morphologies, circuits (incl. modifying and registering them), and metadata via obi-one |
 | [`disease-modeling`](./skills/disease-modeling/SKILL.md) | End-to-end disease / condition modeling on a microcircuit |
@@ -68,6 +69,26 @@ Third-party marketplaces do not auto-update by default.
 Whenever a skill or the MCP config changes, bump `version` in [`.claude-plugin/plugin.json`](./.claude-plugin/plugin.json) in the same PR; installed copies are cached by version. Keep the plugin name `open-brain-institute` so an update replaces the old version instead of adding a second plugin.
 
 To test a branch before merging, run `claude --plugin-dir .` from a checkout, or `/plugin marketplace add openbraininstitute/obi-skills#<branch>`.
+
+## Public OpenAI package
+
+From the repository root, build the ZIP with Git.
+
+```sh
+mkdir -p dist
+git archive --format=zip -o dist/open-brain-institute.zip HEAD -- \
+  plugin.json mcp.json LICENSE assets \
+  ':(glob)skills/*/SKILL.md' ':(glob)skills/*/references/*.md'
+```
+
+This builds `dist/open-brain-institute.zip` from **committed files at HEAD**. The ZIP contains the portable manifests, license, shared skill guides and references, and the OBI icon from `assets/`. The root `mcp.json` declares the production endpoint with Streamable HTTP. The package uses the repository's plugin name and release version. Keep the version in `plugin.json` in sync with the Claude manifest.
+
+### Before directory submission
+
+- **Publisher and availability.** OBI must select its verified publisher identity, confirm supported countries, and declare any payments, including where they occur.
+- **Policy coverage.** The listing links to OBI's published contact, privacy, and terms pages. Confirm coverage of sign-in, data sent through ChatGPT and MCP, research files, and sandbox storage and deletion.
+- **Reviewer access and evidence.** Prepare a dedicated account and project with sample data. Verify five positive and three negative cases against the submitted tools and record a reviewer-accessible walkthrough. The example prompts in the manifest describe workflows. Review credentials belong in the portal's secure fields.
+- **Connection and portal checks.** Configure OAuth in the portal with the existing public client ID `obi-mcp` from `.mcp.json` and the scopes advertised by the endpoint (`openid profile email`). Verify domain ownership, the OpenAI redirect, a read-only project lookup, tool annotations and scans, and the imported listing. Complete the required attestations before submitting.
 
 # Licence
 

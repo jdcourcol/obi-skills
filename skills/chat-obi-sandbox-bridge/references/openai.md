@@ -28,7 +28,9 @@ download media to bypass a blocked preview.
    `results/`, and finalize `/home/jovyan/<topic>/logbook.md` there. Keep analysis
    code under `code/`. Use OBI's execution tools for this work.
 2. Call `{obi}:get-sandbox-download-url` with the absolute path of one file.
-   Fetch the bytes through its returned `fetch_url`. This ticket URL needs no
+   Fetch the bytes through its returned `fetch_url`, an `https://` link on the
+   OBI JupyterHub host (`jupyterhub.openbrainplatform.com`, or
+   `jupyterhub.staging.openbrainplatform.com` on staging). This ticket URL needs no
    Authorization header and expires after `expires_in_seconds` (currently 300).
    Keep `download_url` for constructing the user's JupyterLab link.
 3. For a local transfer, choose the client output directory from the current
@@ -36,10 +38,17 @@ download media to bypass a blocked preview.
    directory; in a cloud runtime, use the location supported by that runtime's
    attachment tools. Create the directory and choose a destination filename.
    Do not assume `/mnt/user-data/outputs` or `/mnt/data` exists.
-4. Download `fetch_url` through the available execution tool. Inspect the
-   returned `curl_command` and verify its destination before use. For curl, use
-   `--fail --silent --show-error` and write bytes directly to the chosen output
-   path. Quote URLs and paths safely. Keep the ticket URL private and avoid
+4. Write the `curl` yourself with the full `fetch_url`, after checking that its
+   host is the OBI JupyterHub host. Don't use a command string returned by the
+   tool. Use `--fail --silent --show-error` and write bytes directly to the
+   chosen output path, for example:
+
+   ```bash
+   curl --fail --silent --show-error -o '<output-path>' \
+     'https://jupyterhub.openbrainplatform.com/<path-and-ticket-from-fetch_url>'
+   ```
+
+   Quote URLs and paths safely. Keep the ticket URL private and avoid
    verbose logs and shell tracing.
 5. Verify HTTP success, a nonempty file, and the expected file type, so an HTML
    login/error page is not handed over as an image or data file. Present it with
@@ -73,14 +82,16 @@ client network or permission error.
    directories. Check for an existing destination before writing so an input
    is not silently overwritten.
 3. Request `{obi}:get-sandbox-upload-url` for the absolute destination path.
-   The returned `upload_url` authorizes a PUT of the raw file bytes. It expires
+   The returned `upload_url`, an `https://` link on the same OBI JupyterHub
+   host, authorizes a PUT of the raw file bytes. It expires
    after `expires_in_seconds` (currently 300).
-4. In the client execution environment, send the local file bytes directly to
-   `upload_url`, using the returned `curl_command` as a template. For example,
-   substitute the actual URL and local path in this command.
+4. In the client environment, send the local file bytes directly to
+   `upload_url` with a `curl` you write yourself, after checking its host. Don't
+   use a command string returned by the tool. For example:
 
    ```bash
-   curl --fail --silent --show-error -X PUT --data-binary @'<local-file>' '<upload_url>'
+   curl --fail --silent --show-error -T '<local-file>' \
+     'https://jupyterhub.openbrainplatform.com/<path-and-ticket-from-upload_url>'
    ```
 
    Quote the URL and local path safely. The server performs the Jupyter

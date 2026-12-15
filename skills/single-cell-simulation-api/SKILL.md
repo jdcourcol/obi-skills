@@ -1,13 +1,13 @@
 ---
 name: single-cell-simulation-api
-description: Guide for building ME (morpho-electric) models and running single-neuron simulations via the OBI REST APIs. Covers ME model creation (morphology + e-model compatibility check + registration), e-feature extraction, simulation campaigns, and real-time simulation via the small-scale-simulator. Also covers using bluecellulab in the sandbox as a workaround when task/launch has auth issues.
+description: Guide for building ME (morpho-electric) models and running single-neuron simulations via the OBI REST APIs. Covers ME model creation (morphology + e-model compatibility check + the memodel_build task), e-feature extraction, and single-neuron simulation campaigns launched through obi-one. Also covers running an ME model directly with bluecellulab in the sandbox.
 license: Apache-2.0
 ---
 
 # Single Cell / ME Model Building & Simulation
 
 > **Generic skills this one builds on — follow them, don't re-derive:**
-> - [[obi-sandbox-auth]] — how to obtain, exchange, and refresh OBI credentials, and the offline-access consent flow. Note that the auth-manager issues described in Part 5 are governed by this skill; consult it before falling back to the bluecellulab workaround.
+> - [[obi-sandbox-auth]] — how to obtain, exchange, and refresh OBI credentials, and the offline-access consent flow.
 > - [[chat-obi-sandbox-bridge]] — (Claude Chat / Claude Desktop) run bluecellulab and other heavy work on the OBI sandbox, and get result files (voltage traces, plots) back to the user from there.
 > - [[obi-logbook]] — **mandatory.** Keep a scientific logbook for every model-building or simulation session. See the Logbook section below.
 > - [[obi-links]] — every entity id, sandbox file, and launched campaign handed to the user goes out as a hyperlink, never as a bare UUID or path. See the Linking section below.
@@ -20,9 +20,8 @@ Single-cell workflows in OBI:
 
 1. **ME Model Building** — Combine a morphology + e-model to create a single-neuron model (ME model)
 2. **E-Feature Extraction** — Extract electrophysiological features from experimental traces
-3. **ME Model Simulation (campaign)** — Generate simulation campaigns for parameter sweeps
-4. **Real-time Simulation** — Interactive simulation via the small-scale-simulator
-5. **Sandbox Simulation (bluecellulab)** — Direct simulation in the Python sandbox (workaround for auth-manager issues with task/launch)
+3. **ME Model Simulation (campaign)** — Generate and launch single-neuron simulations, including parameter sweeps
+4. **Sandbox Simulation (bluecellulab)** — Direct simulation in the Python sandbox
 
 ## Authentication (all requests)
 
@@ -47,8 +46,11 @@ An ME model (single-neuron model) = **morphology** (cell shape) + **e-model** (e
 ### Step 1: Find a Morphology
 
 ```
-GET /api/entitycore/cell-morphology?project_id=<project-id>
+GET /api/entitycore/cell-morphology?authorized_public=true          # public morphologies
+GET /api/entitycore/cell-morphology?authorized_project_id=<project-id>   # this project's private ones
 ```
+
+Add `search=<text>` to narrow by name.
 
 Key fields: `id`, `name`, `brain_region`, `subject` (contains `species`, `strain`).
 
@@ -57,7 +59,7 @@ Key fields: `id`, `name`, `brain_region`, `subject` (contains `species`, `strain
 E-models have an `etypes` field (list of electrical types like "cAC", "cNAC", "bNAC", etc.). The e-model must be compatible with the morphology's geometry.
 
 ```
-GET /api/entitycore/emodel?project_id=<project-id>
+GET /api/entitycore/emodel?authorized_public=true        # or authorized_project_id=<project-id>
 ```
 
 Key fields: `id`, `name`, `brain_region`, `species`, `etypes`, `exemplar_morphology`.
@@ -85,48 +87,62 @@ Before creating the ME model, verify the morphology + e-model pair is viable:
 **Response:**
 ```json
 {
+  "message": "...",
   "data": {
+    "status": "compatible",
     "compatible": true,
     "morphology_id": "<uuid>",
     "emodel_id": "<uuid>",
-    "error": null
+    "error": null,
+    "details": null
   }
 }
 ```
 
-If `compatible: false`, the `error` field explains why (e.g., section type mismatch, missing mechanisms). **Do not proceed** if incompatible — advise the user to select a different e-model.
+`status` is one of `compatible`, `incompatible`, `check_failed`; `compatible` is a legacy boolean kept for older clients. On `incompatible`, `error` and `details` explain why (e.g., section type mismatch, missing mechanisms). **Do not proceed** unless `status` is `compatible` — advise the user to select a different e-model. `check_failed` means the check itself errored, not that the pair is incompatible: retry once before giving up.
 
-### Step 4: Create the ME Model
+### Step 4: Build the ME Model
 
-**Endpoint:** `POST /api/small-scale-simulator/single-neuron`
+ME models are built by obi-one's `memodel_build` task, launched like every other task (see [[parameter-scan]]): generate → child config → estimate → launch. This is the same route as the web app's **Build** activity.
 
-**Request body:**
+**Generate:** `POST /api/obi-one/generated/me-model-build-scan-config-generate-grid`
+
 ```json
 {
-  "name": "My L5 TPC Model",
-  "description": "L5 thick-tufted pyramidal cell model",
-  "emodel_id": "<emodel-uuid>",
-  "morphology_id": "<cell-morphology-uuid>",
-  "brain_region_id": "<brain-region-uuid>",
-  "species_id": "<species-uuid>",
-  "strain_id": "<strain-uuid-or-null>"
-}
-```
-
-- `brain_region_id`: typically from the morphology's brain region
-- `species_id`: from the morphology's `subject.species.id`
-- `strain_id`: from the morphology's `subject.strain.id` (nullable)
-
-**Response:**
-```json
-{
-  "data": {
-    "id": "<new-memodel-uuid>",
-    "name": "My L5 TPC Model",
-    ...
+  "type": "MEModelBuildScanConfig",
+  "info": {
+    "type": "Info",
+    "campaign_name": "My L5 TPC Model",
+    "campaign_description": "L5 thick-tufted pyramidal cell model"
+  },
+  "initialize": {
+    "type": "MEModelBuildScanConfig.Initialize",
+    "morphology": {"type": "CellMorphologyFromID", "id_str": "<cell-morphology-uuid>"},
+    "emodel": {"type": "EModelFromID", "id_str": "<emodel-uuid>"}
   }
 }
 ```
+
+The campaign name and description become the ME model's name and description; species, strain and brain region are taken from the morphology. Returns the campaign id.
+
+**Find the child config, estimate, launch:**
+
+```
+GET /api/entitycore/task-config?task_config_type=memodel_build__config&task_config_generator_id=<campaign-id>
+```
+
+```json
+POST /api/obi-one/declared/task/estimate
+POST /api/obi-one/declared/task/launch
+{
+  "task_type": "memodel_build",
+  "config_id": "<child-config-uuid>"
+}
+```
+
+Same body for both. Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]). The run appears on the workflows activity page (`tactivity=build&ttype=memodel_build_campaign`). If launch returns 500 "Failed to submit task job", see [[parameter-scan]] → "When /task/launch returns 500" (`#when-tasklaunch-returns-500`).
+
+When the job is done, the ME model is registered in the project under the campaign name (`GET /api/entitycore/memodel?authorized_project_id=<project-id>&search=<campaign-name>`). Its **calibration result** (holding current, threshold current, input resistance) arrives about 30–40 s after the ME model is registered; `GET /api/entitycore/memodel/{id}` shows it under `calibration_result`, and `validation_status` stays `created` until validation finishes. Wait for the calibration before choosing stimulus amplitudes — the threshold current is the natural unit for them.
 
 ### E-Type Reference
 
@@ -149,12 +165,12 @@ Common electrical types:
 
 ### Concept
 
-Extracts electrophysiological features from experimental recordings using BluePyEModel. Produces feature/protocol configurations for the optimisation stage.
+Extracts electrophysiological features from experimental recordings using BluePyEModel. Produces feature/protocol configurations for the optimisation stage. [[emodel-building]] is the full reference for this stage and the optimisation that follows; this part is a summary.
 
 ### Pre-requisite
 
 ```
-GET /api/entitycore/electrical-cell-recording?project_id=<project-id>
+GET /api/entitycore/electrical-cell-recording?authorized_public=true    # or authorized_project_id=<project-id>
 ```
 
 ### Endpoint
@@ -172,7 +188,7 @@ GET /api/entitycore/electrical-cell-recording?project_id=<project-id>
     "campaign_description": "Extract features from patch-clamp recordings"
   },
   "initialize": {
-    "type": "EModelEFeatureExtractionScanConfig.ExtractionInitialize",
+    "type": "ExtractionInitialize",
     "electrical_cell_recording": [
       {
         "type": "ElectricalCellRecordingFromID",
@@ -204,6 +220,8 @@ POST /api/obi-one/declared/task/launch
   "config_id": "<child-config-uuid>"
 }
 ```
+
+Estimate first with the same body on `/declared/task/estimate`. Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]). If launch returns 500 "Failed to submit task job", see [[parameter-scan]] → "When /task/launch returns 500".
 
 ---
 
@@ -238,23 +256,33 @@ Generate simulation campaigns for parameter sweeps. Creates SimulationCampaign +
     "random_seed": 1,
     "extracellular_calcium_concentration": 1.1
   },
+  "timestamps": {
+    "t0": {"type": "SingleTimestamp", "start_time": 100.0}
+  },
   "stimuli": {
     "step_current": {
-      "type": "<StimulusType>",
-      ...
+      "type": "ConstantCurrentClampSomaticStimulus",
+      "timestamps": {"type": "TimestampsReference", "block_dict_name": "timestamps", "block_name": "t0"},
+      "duration": 300.0,
+      "amplitude": 0.5,
+      "neuron_set": null
     }
   },
   "recordings": {
-    "soma_voltage": {
-      "type": "<RecordingType>",
-      ...
-    }
+    "soma_voltage": {"type": "SomaVoltageRecording", "neuron_set": null, "dt": 0.1}
   },
   "morphology_locations": {},
-  "neuronal_manipulations": {},
-  "timestamps": {}
+  "neuronal_manipulations": {}
 }
 ```
+
+This is a 0.5 nA step from 100 to 400 ms with the soma voltage recorded every 0.1 ms (verified on production, 2026-12-08). `amplitude` is in nA and `duration` in ms; a list in either becomes a scan dimension (see [[parameter-scan]]). `neuron_set: null` means the single cell. Pick amplitudes relative to the ME model's calibrated threshold current (Part 1, Step 4).
+
+**Stimulus types** (`stimuli`, 14): `ConstantCurrentClampSomaticStimulus`, `RelativeConstantCurrentClampSomaticStimulus`, `LinearCurrentClampSomaticStimulus`, `RelativeLinearCurrentClampSomaticStimulus`, `MultiPulseCurrentClampSomaticStimulus`, `HyperpolarizingCurrentClampSomaticStimulus`, `SubthresholdCurrentClampSomaticStimulus`, `SinusoidalCurrentClampSomaticStimulus`, `NormallyDistributedCurrentClampSomaticStimulus`, `RelativeNormallyDistributedCurrentClampSomaticStimulus`, `OrnsteinUhlenbeckCurrentSomaticStimulus`, `RelativeOrnsteinUhlenbeckCurrentSomaticStimulus`, `OrnsteinUhlenbeckConductanceSomaticStimulus`, `RelativeOrnsteinUhlenbeckConductanceSomaticStimulus`. The `Relative…` variants take `percentage_of_threshold_current` instead of `amplitude`.
+
+**Recording types** (`recordings`): `SomaVoltageRecording`, `TimeWindowSomaVoltageRecording`, `MorphologyLocationVoltageRecording`, `TimeWindowMorphologyLocationVoltageRecording`. **Timestamp types**: `SingleTimestamp`, `RegularTimestamps`.
+
+Every stimulus must reference a `timestamps` block by `TimestampsReference`; the schema in `/api/obi-one/openapi.json` gives each type's remaining fields.
 
 ### Initialize Fields
 
@@ -272,9 +300,10 @@ Generate simulation campaigns for parameter sweeps. Creates SimulationCampaign +
 GET /api/entitycore/simulation?simulation_campaign_id=<campaign-id>
 ```
 
-### Step 3: Launch
+### Step 3: Estimate and launch
 
 ```json
+POST /api/obi-one/declared/task/estimate
 POST /api/obi-one/declared/task/launch
 {
   "task_type": "single_neuron_simulation_execution",
@@ -282,136 +311,114 @@ POST /api/obi-one/declared/task/launch
 }
 ```
 
-**Note:** This requires a stored refresh token in auth-manager (browser-based login). See Part 5 for workaround.
+Same body for both; one single-cell simulation was estimated at 1 credit. The run appears on the workflows activity page (see Linking). If launch returns 500 "Failed to submit task job", see [[parameter-scan]] → "When /task/launch returns 500" (`#when-tasklaunch-returns-500`).
 
 ---
 
-## Part 4: Real-Time Simulation (Small-Scale-Simulator)
+## Part 4: Sandbox Simulation with bluecellulab
 
-For interactive exploration — no campaign needed, immediate results.
+Simulate the ME model directly in the Python sandbox with bluecellulab when you need something the scan config cannot express (custom protocols, access to NEURON sections). Nothing is registered and there is no activity: results stay in the sandbox. This is not the route for a failed launch; for that, see [[parameter-scan]] → "When /task/launch returns 500".
 
-**Endpoint:** `POST /api/small-scale-simulator/single-neuron/simulation/run?model_id=<memodel-uuid>&realtime=True`
-
-**Request body:**
-```json
-{
-  "record_from": [
-    {"section": "soma", "offset": 0.5}
-  ],
-  "conditions": {
-    "celsius": 34.0,
-    "v_init": -80.0,
-    "hypamp": 0.0
-  },
-  "current_injection": {
-    "inject_to": "soma",
-    "stimulus": {
-      "stimulus_type": "current_clamp",
-      "stimulus_protocol": "step",
-      "amplitudes": [0.1, 0.2, 0.3]
-    }
-  },
-  "type": "current-injection",
-  "duration": 1000.0
-}
-```
-
-**Response:** Binary simulation results (streaming SONATA format).
-
----
-
-## Part 5: Sandbox Simulation with bluecellulab (Workaround)
-
-When `task/launch` fails with `token_not_found` (auth-manager doesn't have a refresh token for the session — common with MCP/API-only access), use bluecellulab directly in the Python sandbox.
-
-### Via the OBI MCP sandbox (`execute-python` tool)
+### Step 1: Stage the ME model (verified on production, 2026-12-08)
 
 ```python
-from entitysdk.client import Client
-from entitysdk.staging.memodel import stage_sonata_from_memodel
-from entitysdk.models import MEModel
-from bluecellulab import Cell, Simulation
+import os, subprocess
 from pathlib import Path
-import numpy as np
+from entitysdk.client import Client
+from entitysdk.common import ProjectContext
+from entitysdk.models import MEModel
+from entitysdk.staging.memodel import stage_sonata_from_memodel
 
-# Setup
-output_dir = Path("/tmp/memodel_sim")
-output_dir.mkdir(exist_ok=True)
+me_dir = Path("/home/jovyan/<topic>/me-model")   # not /tmp — see "Working directory"
+me_dir.mkdir(parents=True, exist_ok=True)
 
-# Fetch and stage the ME model as a SONATA circuit
-client = Client()  # uses the session token
+# Client() with no arguments raises TypeError: token_manager is required.
+client = Client(
+    api_url="https://cell-a.openbraininstitute.org/api/entitycore",  # staging: https://staging.cell-a.openbraininstitute.org/api/entitycore
+    project_context=ProjectContext(
+        virtual_lab_id=os.environ["OBI_VLAB_ID"], project_id=os.environ["OBI_PROJECT_ID"]
+    ),
+    token_manager=os.environ["OBI_ACCESS_TOKEN"],
+)
 memodel = client.get_entity(entity_id="<memodel-uuid>", entity_type=MEModel)
-circuit_config_path = stage_sonata_from_memodel(
-    client=client,
-    memodel=memodel,
-    output_dir=output_dir,
-)
+stage_sonata_from_memodel(client=client, memodel=memodel, output_dir=me_dir)
 
-# Create the cell
-# NOTE: Cell() does NOT take a circuit config or a node_id. Its real signature is
-#   Cell(template_path, morphology_path, cell_id=None, record_dt=None,
-#        template_format="v5", emodel_properties=None)
-# To go from a staged SONATA directory to a cell, load it through CircuitSimulation
-# instead of constructing Cell directly:
-#
-#   from bluecellulab.circuit_simulation import CircuitSimulation
-#   sim = CircuitSimulation(<simulation_config>)
-#   sim.instantiate_gids([(<population>, 0)], add_stimuli=False)
-#   cell = sim.cells[(<population>, 0)]
-#
-# ⚠️ Unverified wiring: stage_sonata_from_memodel returns a *circuit* config, while
-# CircuitSimulation expects a *simulation* config. Confirm which path the staged
-# output feeds before relying on this — run it once in the sandbox and fix this
-# snippet with what actually works.
-
-# Add stimulus
-cell.add_step(
-    start_time=200.0,   # ms
-    stop_time=800.0,    # ms
-    level=0.2,          # nA
-)
-
-# Add recording
-cell.add_voltage_recording(section=cell.soma, segx=0.5)
-
-# Run simulation
-sim = Simulation()
-sim.add_cell(cell)
-sim.run(1000.0, dt=0.025)  # 1000 ms, 0.025 ms timestep
-
-# Get results
-time = cell.get_time()
-voltage = cell.get_voltage_recording(section=cell.soma, segx=0.5)
-
-# Return results
-result = {
-    "time_ms": time.tolist()[:100],  # first 100 points as sample
-    "voltage_mV": voltage.tolist()[:100],
-    "total_points": len(time),
-    "duration_ms": float(time[-1]),
-    "spike_count": int(np.sum(np.diff((np.array(voltage) > -20).astype(int)) == 1)),
-}
-result
+# The mechanisms arrive as uncompiled .mod files: compile them once, together with
+# bluecellulab's helper MODs. It prints the path of the compiled libnrnmech.
+subprocess.run(["bluecellulab", "compile-mods",
+                "--input-dir", str(me_dir / "mechanisms"),
+                "--output-dir", str(me_dir),
+                "--with-internal-mods"], check=True)
 ```
 
-### Key bluecellulab API
+Staging writes only a SONATA **circuit**: `circuit_config.json`, `node_sets.json`, `All/nodes.h5` (population `All`), `hocs/<emodel>.hoc`, `morphologies/{swc,asc,h5}/` and `mechanisms/*.mod`. There is **no simulation config**, so `CircuitSimulation` cannot load it as is; build the cell from the hoc template and morphology instead (Step 2).
 
-Signatures below are from the bluecellulab source, not inferred.
+### Step 2: Simulate
+
+Run the script as its own background process with `me-model/` as working directory, so NEURON picks up the compiled mechanisms and the run is not cut off by the ~30 s tool-call limit. Start it from execute-python with `Popen` (a plain `nohup … &` from execute-shell is killed when the call returns; see [[virtual-lab-manager-api]]):
+
+```python
+import subprocess
+topic = "/home/jovyan/<topic>"
+log = f"{topic}/results/<run>/run.log"   # create results/<run>/ first
+subprocess.Popen(["python", f"{topic}/code/run_bcl.py"], cwd=f"{topic}/me-model",
+                 stdout=open(log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+```
+
+```python
+# /home/jovyan/<topic>/code/run_bcl.py
+from pathlib import Path
+import h5py
+import numpy as np
+from bluecellulab import Cell, EmodelProperties, Simulation
+from bluecellulab.simulation.neuron_globals import NeuronGlobals
+
+me = Path("/home/jovyan/<topic>/me-model")
+out = Path("/home/jovyan/<topic>/results/<run>")
+
+hoc = next((me / "hocs").glob("*.hoc"))
+morph = next((me / "morphologies/asc").glob("*.asc"))
+
+# Staged templates are "v6": init(gid, morphology_dir, morphology_name), which needs
+# the calibrated currents. Read them from the staged SONATA nodes file.
+with h5py.File(me / "All/nodes.h5") as f:
+    dp = f["nodes/All/0/dynamics_params"]
+    props = EmodelProperties(threshold_current=float(dp["threshold_current"][0]),
+                             holding_current=float(dp["holding_current"][0]))
+cell = Cell(str(hoc), str(morph), template_format="v6", emodel_properties=props)
+
+# bluecellulab starts at -65 mV and Simulation.run takes no v_init: set it here.
+NeuronGlobals.get_instance().v_init = -80.0
+
+cell.add_step(start_time=200.0, stop_time=800.0, level=2 * props.threshold_current)   # nA
+
+sim = Simulation()
+sim.add_cell(cell)
+sim.run(1000.0, cvode=False, dt=0.025)   # cvode defaults to True; pass False for a fixed step
+
+t, v = cell.get_time(), cell.get_soma_voltage()
+np.savez(out / "soma_v.npz", t=t, v=v)
+print("spikes:", int(np.sum(np.diff((v > -20).astype(int)) == 1)))
+```
+
+`Cell(str(hoc), str(morph))` alone fails with `hoc_execerror: init not enough arguments`, and `template_format="v6"` without `emodel_properties` fails with "EmodelProperties must be provided for v6 template". Set the step relative to the threshold current: a fixed amplitude such as 0.2 nA can be below threshold and give no spikes.
+
+The ME model's calibrated holding current (Part 1, Step 4) is not applied automatically: if it is non-zero, add it as a step covering the whole run.
+
+Run end to end on production on 2026-12-09 (bluecellulab 2.6.114, NEURON 9.0.2). With `v_init` set, results match the platform (Part 3) within ~1 ms spike timing. For reference, C060110A5 + EM__sscxrat__cADpyr_L5TPC__0 at 0.5 nA gave rest −77 mV, first spike ~25 ms after step onset and ISIs ~42/98/139 ms, in both Part 3 and Part 4.
+
+### Key bluecellulab API
 
 | Method | Description |
 |--------|-------------|
 | `Cell(template_path, morphology_path, cell_id=None, record_dt=None, template_format="v5", emodel_properties=None)` | Construct a cell from a **hoc template + morphology file**. It takes neither a circuit config nor a `node_id`. |
-| `CircuitSimulation(simulation_config, dt=None, record_dt=None, base_seed=None, …)` | Load a SONATA simulation; then `instantiate_gids(cells, …)` and read cells from `sim.cells`. This is the route for SONATA-based loading. |
+| `CircuitSimulation(simulation_config, …)` | Loads a SONATA **simulation** config. Staging produces none, so it does not apply to a staged ME model. |
 | `cell.add_step(start_time, stop_time, level, section=None, segx=0.5)` | Current clamp step (nA) |
 | `cell.add_ramp(start_time, stop_time, start_level, stop_level, section=None, segx=0.5)` | Ramp injection |
-| `cell.add_voltage_recording(section, segx)` | Record voltage |
-| `sim.run(duration, dt=0.025)` | Run simulation |
-| `cell.get_time()` | Get time array |
-| `cell.get_voltage_recording(section, segx)` | Get voltage trace |
-
-### Staging the ME model
-
-The key step is `stage_sonata_from_memodel` from `entitysdk.staging.memodel` — this downloads the morphology, e-model HOC, parameters, and ion channel mechanisms, assembles them into a SONATA circuit directory, and returns the `circuit_config.json` path. bluecellulab then loads from that config.
+| `cell.add_voltage_recording(section=None, segx=0.5, dt=None)` | Record voltage at another location |
+| `sim.run(tstop, cvode=True, dt=0.025, …)` | Run simulation |
+| `cell.get_time()` / `cell.get_soma_voltage()` | Time and soma voltage arrays (soma is always recorded) |
+| `cell.get_voltage_recording(section=None, segx=0.5)` | Trace from `add_voltage_recording` |
 
 ---
 
@@ -419,10 +426,10 @@ The key step is `stage_sonata_from_memodel` from `entitysdk.staging.memodel` —
 
 | Use case | API/Tool | Notes |
 |----------|----------|-------|
-| Build an ME model | `POST /api/small-scale-simulator/single-neuron` | Check compatibility first |
-| Quick interactive sim | `POST /api/small-scale-simulator/single-neuron/simulation/run` | Streaming results |
-| Parameter sweep campaign | obi-one generate-grid + task/launch | Requires browser session for auth |
-| Sim without browser auth | bluecellulab in sandbox | Use when task/launch gives token_not_found |
+| Build an ME model | obi-one generate-grid + task/launch (`memodel_build`) | Check compatibility first (Part 1) |
+| Simulate an ME model, single run or sweep | obi-one generate-grid + task/launch (`single_neuron_simulation_execution`) | Part 3 |
+| Launch returns 500 | — | [[parameter-scan]] → "When /task/launch returns 500" |
+| Custom protocol, NEURON-level access | bluecellulab in sandbox | Part 4; nothing registered |
 | E-feature extraction | obi-one generate-grid + task/launch | For building new e-models |
 
 ---
@@ -431,23 +438,24 @@ The key step is `stage_sonata_from_memodel` from `entitysdk.staging.memodel` —
 
 ```
 1. User selects a morphology (cell-morphology entity)
-   GET /api/entitycore/cell-morphology?project_id=...
+   GET /api/entitycore/cell-morphology?authorized_public=true   (or authorized_project_id=...)
 
 2. User browses e-models (filter by compatible species/region/etype)
-   GET /api/entitycore/emodel?project_id=...
+   GET /api/entitycore/emodel?authorized_public=true   (or authorized_project_id=...)
 
 3. Check compatibility
    POST /api/small-scale-simulator/single-neuron/compatibility/run
-   → { compatible: true/false, error: "..." }
+   → { data: { status: compatible | incompatible | check_failed, error, details } }
 
-4. If compatible → create ME model
-   POST /api/small-scale-simulator/single-neuron
-   → { data: { id: "<new-memodel-uuid>" } }
+4. If compatible → build the ME model
+   POST /api/obi-one/generated/me-model-build-scan-config-generate-grid → campaign id
+   GET  /api/entitycore/task-config?task_config_type=memodel_build__config&task_config_generator_id=<campaign-id>
+   POST /api/obi-one/declared/task/estimate, then /task/launch  (task_type: memodel_build)
+   → ME model registered under the campaign name; calibration attaches ~30–40 s later
 
 5. Simulate the new ME model
-   - Real-time: POST /api/small-scale-simulator/single-neuron/simulation/run
-   - Campaign: obi-one generate-grid → task/launch
-   - Sandbox: bluecellulab (see Part 5)
+   - Campaign: obi-one generate-grid → estimate → task/launch (see Part 3)
+   - Sandbox: bluecellulab (see Part 4)
 ```
 
 ## Advising Users on E-Model Selection
@@ -493,7 +501,7 @@ All files this workflow produces go under the conversation's topic directory on 
 └── code/
 ```
 
-`logbook.md`, `results/`, `plots/`, and `code/` are fixed by [[obi-logbook]]; the rest are this workflow's inputs. When running bluecellulab in the sandbox (Part 5), stage the circuit under `me-model/` rather than `/tmp` — `/tmp` is ephemeral overlay storage and will not survive.
+`logbook.md`, `results/`, `plots/`, and `code/` are fixed by [[obi-logbook]]; the rest are this workflow's inputs. When running bluecellulab in the sandbox (Part 4), stage the circuit under `me-model/` rather than `/tmp` — `/tmp` is ephemeral overlay storage and will not survive.
 
 ## Logbook
 
@@ -511,21 +519,20 @@ Record, as the session goes:
 - **Interpretation and caveats** — what the cell's behaviour means for the objective; limits of the model (single cell in isolation, no network input, parameter fitted at a different temperature, etc.).
 - **Provenance table** — morphology, e-model, ME-model, campaign and simulation IDs.
 
-If work ran through bluecellulab in the sandbox rather than the campaign path (Part 5), that is a plumbing detail: the logbook records the same science either way, and the choice only appears as a caveat if it changed the simulation itself (e.g. a different solver setting or timestep).
+If work ran through bluecellulab in the sandbox rather than the campaign path (Part 4), that is a plumbing detail: the logbook records the same science either way, and the choice only appears as a caveat if it changed the simulation itself (e.g. a different solver setting or timestep).
 
-Do **not** log endpoints, launch/polling mechanics, auth-manager issues, or the workaround decision itself — see the "What never goes in" list in [[obi-logbook]].
+Do **not** log endpoints, launch/polling mechanics, auth-manager issues, or the choice of route itself — see the "What never goes in" list in [[obi-logbook]].
 
 ## Linking
 
 **Link everything.** Per [[obi-links]], every entity, file, and campaign mentioned in a reply goes out as a hyperlink — a bare UUID or a bare path is a defect, not a style choice. `{domain}` is `staging.openbraininstitute.org` on staging, `www.openbraininstitute.org` on production, and must match the environment the calls ran against.
 
 - **Entities** — `https://{domain}/app/entity/{id}`. Link the morphology and e-model chosen, the ME model created, the electrical recordings used for e-feature extraction, and the campaigns and simulations produced. Link the ids in the provenance table too.
-- **Sandbox files** — voltage traces, plots, and staged models: take the `download_url` from `{obi}:get-sandbox-download-url` and swap `/files/` for `/lab/tree/`, keeping the rest of the path (`home/jovyan` included). This applies to bluecellulab output from Part 5 exactly as it does to campaign results.
+- **Sandbox files** — voltage traces, plots, and staged models: take the `download_url` from `{obi}:get-sandbox-download-url` and swap `/files/` for `/lab/tree/`, keeping the rest of the path (`home/jovyan` included). This applies to bluecellulab output from Part 4 exactly as it does to campaign results.
 - **Launched jobs** — `https://{domain}/app/virtual-lab/{vlab_id}/{project_id}/workflows?tactivity={activity}&ttype={type}`, always with both parameters:
-  - ME model build → `tactivity=build&ttype=memodel`
-  - ME model simulation campaign → `tactivity=simulate&ttype=single_neuron_simulation`
-  - ME-model *circuit* simulation → `tactivity=simulate&ttype=me_model_circuit_simulation`
+  - ME model build campaign → `tactivity=build&ttype=memodel_build_campaign`
+  - ME model simulation campaign (`MEModelSimulationScanConfig`) → `tactivity=simulate&ttype=me_model_circuit_simulation` (runs from before the scan-config editor list under the legacy `single_neuron_simulation`)
 
   (Synaptome build and synaptome simulation links live in [[build-synaptome]] and [[synaptome-simulation-api]].)
 
-  Real-time small-scale-simulator runs (Part 4) and sandbox bluecellulab runs (Part 5) are not campaigns and have no activity page — link the entities and the output files instead.
+  Sandbox bluecellulab runs (Part 4) are not campaigns and have no activity page — link the entities and the output files instead.

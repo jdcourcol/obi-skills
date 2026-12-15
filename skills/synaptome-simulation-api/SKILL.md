@@ -48,8 +48,11 @@ Base URLs:
 The synaptome Circuit comes from [[build-synaptome]]. Find it in EntityCore:
 
 ```
-GET /api/entitycore/circuit?project_id=<project-id>
+GET /api/entitycore/circuit?authorized_project_id=<project-id>&scale=single
+GET /api/entitycore/circuit?authorized_public=true&scale=single
 ```
+
+The first lists the project's own synaptomes, the second public ones.
 
 A synaptome Circuit has `has_electrical_cell_models = true`, `number_neurons = 1` (plus virtual presynaptic neurons), and `target_simulator = NEURON`.
 
@@ -57,7 +60,42 @@ A synaptome Circuit has `has_electrical_cell_models = true`, `number_neurons = 1
 
 **Endpoint:** `POST /api/obi-one/generated/me-model-with-synapses-circuit-simulation-scan-config-generate-grid`
 
-The config's `initialize.circuit` references the synaptome Circuit via `MEModelWithSynapsesCircuitFromID` — this is the key difference from a synapse-free ME-model simulation, which uses `MEModelFromID`. The rest of the scan-config body (info, initialize fields, stimuli, recordings) follows the same shape and field conventions as the plain ME-model simulation in [[single-cell-simulation-api]] (Part 3); reuse that structure, swapping only the circuit `type`.
+The config's `initialize.circuit` references the synaptome Circuit via `MEModelWithSynapsesCircuitFromID` — this is the key difference from a synapse-free ME-model simulation, which uses `MEModelFromID`. To drive the synapses, the config also needs the blocks a plain ME-model run does not: `neuron_sets` (to name the virtual presynaptic neurons), `timestamps`, and a spike stimulus that references both.
+
+**Request body** (`MEModelWithSynapsesCircuitSimulationScanConfig`) — one synchronous volley from every presynaptic input at 400 ms, soma voltage recorded:
+
+```json
+{
+  "type": "MEModelWithSynapsesCircuitSimulationScanConfig",
+  "info": { "type": "Info", "campaign_name": "Synaptome volley", "campaign_description": "All inputs fire once at 400 ms" },
+  "initialize": {
+    "type": "MEModelWithSynapsesCircuitSimulationScanConfig.Initialize",
+    "circuit": { "type": "MEModelWithSynapsesCircuitFromID", "id_str": "<synaptome-circuit-uuid>" },
+    "simulation_length": 500.0,
+    "v_init": -80.0,
+    "extracellular_calcium_concentration": 2.0
+  },
+  "neuron_sets": { "all_virtual": { "type": "AllVirtualNeurons" } },
+  "timestamps": { "t400": { "type": "SingleTimestamp", "start_time": 400.0 } },
+  "stimuli": {
+    "volley": {
+      "type": "FullySynchronousSpikeStimulus",
+      "source_neuron_set": { "type": "VirtualNeuronSetReference", "block_dict_name": "neuron_sets", "block_name": "all_virtual" },
+      "timestamps": { "type": "TimestampsReference", "block_dict_name": "timestamps", "block_name": "t400" }
+    }
+  },
+  "recordings": { "soma_v": { "type": "SomaVoltageRecording", "neuron_set": null, "dt": 0.1 } },
+  "synaptic_manipulations": {},
+  "neuronal_manipulations": {},
+  "morphology_locations": {},
+  "distributions": {}
+}
+```
+
+- **Why 400 ms and 2.0 mM Ca.** obi-one starts the synapses depleted (`init_depleted: true` is hard-coded), at 1.1 mM Ca the release probability is scaled down, and V is still settling from `v_init` until about 200 ms; with input at 100 ms and 1.1 mM the same synaptome showed no PSP. With the settings above, the EPSP started at 403.5 ms and peaked at +0.45 mV at 416 ms (11 of 20 synapses released), with a flat trace before.
+- The virtual presynaptic neurons are the `<group>_sources` populations [[build-synaptome]] created, one neuron per location group. `AllVirtualNeurons` selects all of them; use a virtual population neuron set to drive one group only.
+- The spike stimulus must take a **virtual** neuron set as its `source_neuron_set`; `targeted_neuron_set` can stay unset (the postsynaptic cell).
+- Somatic current-clamp stimuli and the other recordings follow the plain ME-model simulation in [[single-cell-simulation-api]] (Part 3).
 
 Lists on `initialize` fields become scan dimensions — see [[parameter-scan]].
 
@@ -82,14 +120,23 @@ GET /api/entitycore/simulation?simulation_campaign_id=<campaign-id>
 
 **Response:** `{ task_type, config_id, activity_id, job_id }`.
 
+Estimate first with the same body on `POST /api/obi-one/declared/task/estimate` (about 1 credit for a short run). Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]).
+
 > **Task type matters.** A synaptome simulation must launch with `single_neuron_synaptome_simulation_execution`. The synapse-free ME-model task type `single_neuron_simulation_execution` (from [[single-cell-simulation-api]]) maps to a different config schema, so using it for a synaptome run fails validation and wastes the launch. This is a platform usage detail, not a bug — the two task types are intentionally distinct.
 
-**Auth note:** `task/launch` requires a stored refresh token in auth-manager (browser-based login). If it fails with `token_not_found` (common with MCP/API-only access), fall back to the bluecellulab sandbox path documented in [[single-cell-simulation-api]] (Part 5), staging the synaptome Circuit rather than a bare ME-model.
+> **Known issue (production, 2026-12-09): synaptomes built on older e-models fail on neurodamus.** neurodamus stores each synapse in the cell template's `synlist` and `synHelperList`. 45 public e-models have hoc templates without them: the 40 `EM__sscxrat__…` e-models (BluePyOpt hoc of 2023-07-10, e.g. `EM__sscxrat__cADpyr_L5TPC__0`) and the 5 cerebellum `EM__CBX…` e-models, used by 45 public ME-models. E-models from current optimizations include them. A synaptome built on one of them builds fine, but its simulation job fails within a minute with `executor_failure`; the job log shows `AttributeError: 'hoc.HocObject' object has no attribute 'synHelperList'` and a segmentation fault. Before building or simulating, check the template: download the e-model's `neuron_hoc` asset (or open `hocs/*.hoc` in the staged circuit) and look for `synHelperList`. If it is missing, tell the user it is a platform issue, and offer an ME-model whose e-model has it.
+
+**Launch failure:** if launch returns 500 `"Failed to submit task job"` (seen with MCP/sandbox credentials), no job was created. See [[parameter-scan]], section "When /task/launch returns 500" (`#when-tasklaunch-returns-500`).
 
 ## Step 4: Monitor and Collect the Output
 
 - **Poll:** `GET /api/obi-one/declared/task/<job-id>`
 - **Stream (NDJSON):** `GET /api/obi-one/declared/task/<job-id>/stream`
+
+Output files (names follow the recording names):
+
+- `soma_v.h5` — SONATA report: `/report/All/data`, shape `(n_t, 1)`, in mV; `/report/All/mapping/time` = `[t0, t1, dt]`.
+- `spikes.h5` — `/spikes/All/node_ids` and `/spikes/All/timestamps`.
 
 ## Logbook
 
@@ -113,4 +160,4 @@ Do **not** log endpoints, launch/polling mechanics, auth-manager issues, or work
 
 - **Entities** — `https://{domain}/app/entity/{id}`. Link the synaptome Circuit simulated, the postsynaptic ME-model, and the campaign and simulations produced. Link the ids in the provenance table too.
 - **Sandbox files** — voltage traces and plots: take the `download_url` from `{obi}:get-sandbox-download-url` and swap `/files/` for `/lab/tree/`, keeping the rest of the path (`home/jovyan` included).
-- **Launched jobs** — `https://{domain}/app/virtual-lab/{vlab_id}/{project_id}/workflows?tactivity=simulate&ttype=single_neuron_synaptome_simulation`, always with both parameters.
+- **Launched jobs** — `https://{domain}/app/virtual-lab/{vlab_id}/{project_id}/workflows?tactivity=simulate&ttype=single_neuron_circuit_simulation`, always with both parameters (`single_neuron_synaptome_simulation` lists only legacy synaptome runs).

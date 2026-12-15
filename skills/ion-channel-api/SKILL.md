@@ -1,6 +1,6 @@
 ---
 name: ion-channel-api
-description: Guide for building ion channel models from recordings and running ion channel model simulations via the obi-one and EntityCore REST APIs. Use when the user wants to fit ion channel models from electrophysiology traces, simulate ion channel models, or manage ion channel entities.
+description: Guide for building ion channel models from recordings and running ion channel model simulations via the obi-one and EntityCore REST APIs. Covers depolarization-activated channels (Hodgkin-Huxley, e.g. Kv) and hyperpolarization-activated channels (HCN). Use when the user wants to fit ion channel models from electrophysiology traces, simulate ion channel models, or manage ion channel entities.
 license: Apache-2.0
 ---
 
@@ -68,10 +68,12 @@ ion_channel_modeling__execution (task-activity) → IonChannelModel (output) —
 ### Pre-requisite: Finding Ion Channel Recordings
 
 ```
-GET /api/entitycore/ion-channel-recording?project_id=<project-id>
+GET /api/entitycore/ion-channel-recording?ion_channel__name=Kv1.1&authorized_public=true
 ```
 
-Each recording has metadata including `temperature`, `ljp` (liquid junction potential), `brain_region`, and `subject`.
+Use `authorized_project_id=<project-id>` for the project's own recordings, `authorized_public=true` for public ones, and narrow with `ion_channel__name` or `temperature`.
+
+Each recording has metadata including `ion_channel`, `temperature`, `ljp` (liquid junction potential), `brain_region`, and `subject`. `ion_channel.name` decides which model type fits it (see Model Types).
 
 ### Step 1: Generate the Fitting Campaign
 
@@ -93,7 +95,10 @@ Each recording has metadata including `temperature`, `ljp` (liquid junction pote
       {"type": "IonChannelRecordingFromID", "id_str": "<ion-channel-recording-uuid>"},
       {"type": "IonChannelRecordingFromID", "id_str": "<another-recording-uuid>"}
     ],
-    "ion_channel_name": "Kv1_custom"
+    "model_properties": {
+      "type": "IonChannelModelProperties",
+      "ion_channel_name": "Kv1_custom"
+    }
   },
   "model_type": {
     "type": "HodgkinHuxleyIonChannelModel",
@@ -107,35 +112,87 @@ Each recording has metadata including `temperature`, `ljp` (liquid junction pote
 }
 ```
 
+For an HCN channel, only `model_type` changes:
+
+```json
+"model_type": {
+  "type": "HyperpolarizationActivatedIonChannelModel",
+  "minf_eq": "sig_fit_minf",
+  "mtau_eq": "bell_fit_mtau",
+  "m_power": 1,
+  "reversal_potential": -30.0
+}
+```
+
 ### Recordings
 
-`recordings` is a list, and all of them are fitted together into one model. They must share a temperature: generation rejects recordings at different temperatures (or with a missing temperature) with a 422, before anything is registered.
+`recordings` holds 1 to 3 recordings, and all of them are fitted together into one model, not one model each.
 
-### Available Equations
+### Model Properties
 
-| Field | Available values | Description |
-|-------|------------------|-------------|
-| `minf_eq` | `sig_fit_minf` | Sigmoidal fit for m∞ |
-| `mtau_eq` | `sig_fit_mtau`, `thermo_fit_mtau`, `thermo_fit_mtau_v2`, `bell_fit_mtau` | Time constant for m |
-| `hinf_eq` | `sig_fit_hinf` | Sigmoidal fit for h∞ |
-| `htau_eq` | `sig_fit_htau` | Time constant for h |
+`initialize.model_properties` sets what the fitted model is registered with. It is optional, and so is each field: an unset field comes from the recordings.
 
-All four default to the `sig_fit_*` value.
+| Field | Type | Unset: taken from the recordings |
+|-------|------|----------------------------------|
+| `ion_channel_name` | string | The recordings' ion channel, as a NEURON name: `Kv6.2` gives `Kv6_2` |
+| `temperature` | float (°C) | The recordings' temperature |
+| `species` | `{"type": "SpeciesFromID", "id_str": ...}` | The recordings' species |
+| `strain` | `{"type": "StrainFromID", "id_str": ...}` | The strain of the recordings of that species, if any |
+| `brain_region` | `{"type": "BrainRegionFromID", "id_str": ...}` | The deepest region containing all the recordings' regions |
 
-### Gate Exponents
+When the recordings differ in ion channel, temperature, species or strain, generation fails with a 422 that names the property ("The recordings differ in temperature (...), so set the model's temperature"), before anything is registered. Set that property to fit them together. A strain must be a strain of the species.
 
-| Field | Type | Default | Constraints | Description |
-|-------|------|---------|-------------|-------------|
-| `m_power` | int or list of int | 1 | 1–4 | Exponent p in g = ḡ · mᵖ · hᵍ |
-| `h_power` | int or list of int | 1 | 0–4 | Exponent q in g = ḡ · mᵖ · hᵍ |
-
-A list sweeps the exponent: `"m_power": [1, 2], "h_power": [0, 1]` gives 2×2 = 4 configs, one fit each. The models of a sweep are all registered under the campaign name with the same SUFFIX, so record which config produced which model.
+The model's subject is the recordings' own subject when they share one with the model's species and strain. Otherwise it is a `Generic <species>[/<strain>]` subject, registered in the project if there is none yet.
 
 ### Ion Channel Name Constraints
 
 - Must start with a letter or underscore
 - Can only contain letters, numbers, and underscores
 - Used as the SUFFIX in the generated `.mod` file
+
+### Model Types
+
+`model_type` is one of two models, chosen by the channel of the recordings:
+
+| `type` | For | Gates | Current in the `.mod` file |
+|--------|-----|-------|---------------------------|
+| `HodgkinHuxleyIonChannelModel` | Channels opened by depolarization, like Kv | m and h | Potassium: `USEION k READ ek WRITE ik` |
+| `HyperpolarizationActivatedIonChannelModel` | HCN1, HCN2, HCN3, HCN4 | m only (no inactivation) | `NONSPECIFIC_CURRENT ihcn`, with `ehcn` set to `reversal_potential` |
+
+The model must match the recordings, by the name of their `ion_channel`. Generation fails with a 422 when HCN recordings are given the Hodgkin-Huxley model, when other recordings are given the HCN model, or when HCN and other recordings are mixed.
+
+### Available Equations
+
+| Field | Hodgkin-Huxley | HCN | Description |
+|-------|----------------|-----|-------------|
+| `minf_eq` | `sig_fit_minf` | `sig_fit_minf` (decreasing with voltage) | Steady state of m |
+| `mtau_eq` | `sig_fit_mtau` (default), `thermo_fit_mtau`, `thermo_fit_mtau_v2`, `bell_fit_mtau` | `bell_fit_mtau` (default), `thermo_fit_mtau` | Time constant of m |
+| `hinf_eq` | `sig_fit_hinf` | — | Steady state of h |
+| `htau_eq` | `sig_fit_htau` | — | Time constant of h |
+
+For HCN, the recordings only give the time constant below the half-activation voltage, so only the equations that can peak there are offered.
+
+### Gate Exponents and Reversal Potential
+
+| Field | Model | Type | Default | Constraints | Description |
+|-------|-------|------|---------|-------------|-------------|
+| `m_power` | both | int or list of int | 1 | 1–4 | Exponent p in g = ḡ · mᵖ · hᵍ |
+| `h_power` | Hodgkin-Huxley | int or list of int | 1 | 0–4 | Exponent q in g = ḡ · mᵖ · hᵍ |
+| `reversal_potential` | HCN | float or list of float | -30.0 | mV | Reversal potential of the HCN current |
+
+The HCN reversal potential cannot be measured from the activation protocol, where the current is inward at every step, so it is set; -30 mV is typical in physiological solutions.
+
+A list sweeps the value: `"m_power": [1, 2], "h_power": [0, 1]` gives 2×2 = 4 configs, one fit each, and `"reversal_potential": [-35.0, -30.0, -25.0]` gives 3. The models of a sweep are all registered under the campaign name with the same SUFFIX, so record which config produced which model.
+
+### What HCN Recordings Need
+
+The HCN fit uses only the Activation protocol of the recordings: long hyperpolarizing steps from a depolarized holding voltage. A fit fails, at run time rather than at generation, when:
+
+- A repetition has fewer than 2 steps at or above -50 mV, where the channel is closed; they are used to estimate the leak.
+- Fewer than 3 steps have a reliable activation time constant: the current must visibly activate during the step, with a time constant shorter than the step. Longer or more hyperpolarized steps are needed.
+- The file has no Activation protocol with a stimulus command ("No usable activation traces").
+
+> **Availability:** as of 2026-12-09, production has no HCN1–4 ion channel recordings (`ion_channel__name__ilike=%hcn%` returns 0), although the HCN1–4 ion channel entities exist. An HCN fit needs recordings uploaded first; check before planning one.
 
 ### Response
 
@@ -153,44 +210,54 @@ The campaign is not launchable; run its child configs.
 GET /api/entitycore/task-config?task_config_type=ion_channel_modeling__config&task_config_generator_id=<campaign-id>
 ```
 
-### Step 3: Run Each Config
+Children are named `Ion channel modeling 0`, `Ion channel modeling 1`, … — not after the campaign — so find them by `task_config_generator_id`, not by name.
 
-The fit runs in the small-scale simulator, one request per child config:
+### Step 3: Estimate, then Run Each Config
 
-**Endpoint:** `POST /api/small-scale-simulator/ion-channel/build/run`
+The fit runs on the obi-one launch system, one request per child config. This is the path the platform's build workflow uses.
+
+Estimate first with the same body on `POST /api/obi-one/declared/task/estimate` (a fit was estimated at 6 credits on production). Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]).
+
+**Endpoint:** `POST /api/obi-one/declared/task/launch`
 
 **Request body:**
 
 ```json
 {
+  "task_type": "ion_channel_fitting",
   "config_id": "<child-config-uuid>"
 }
 ```
 
-**Response (202):**
+**Response:**
 
 ```json
 {
-  "job_id": "<job-uuid>",
-  "execution_id": "<task-activity-uuid>"
+  "task_type": "ion_channel_fitting",
+  "config_id": "<child-config-uuid>",
+  "activity_id": "<task-activity-uuid>",
+  "job_id": "<job-uuid>"
 }
 ```
 
-Each request reserves the credits for one fit. `execution_id` is the `ion_channel_modeling__execution` task-activity of the fit.
+Each request reserves the credits for one fit. `activity_id` is the `ion_channel_modeling__execution` task-activity of the fit.
 
-Ion channel fitting is also registered with the obi-one launch system (`ion_channel_fitting`), but the platform runs fits through the small-scale simulator. Do not launch the same config through both, as that fits it twice.
+If launch returns **500 `"Failed to submit task job"`**, no job was created: there is no `job_id`, so the Step 4 logs do not exist, and the execution task-activity is left in `error`. See [[parameter-scan]], section "When /task/launch returns 500" (`#when-tasklaunch-returns-500`).
 
 ### Step 4: Monitor
 
 ```
-GET /api/entitycore/task-activity/<execution-id>
+GET /api/entitycore/task-activity/<activity-id>
 ```
 
-`status` goes `pending` → `running` → `done` or `error`. When it is `done`, `generated` holds the `IonChannelModel`. The queue status of the job is also available:
+`status` goes `pending` → `running` → `done` or `error`. When it is `done`, `generated` holds the `IonChannelModel`. The job status and logs are also available:
 
 ```
-GET /api/small-scale-simulator/ion-channel/build/jobs/<job-id>
+GET /api/obi-one/declared/task/<job-id>
+GET /api/obi-one/declared/task/<job-id>/stream
 ```
+
+When a fit fails, the reason is in the job logs, as `Ion channel modeling failed: <reason>`.
 
 ### Output: IonChannelModel Entity
 
@@ -201,10 +268,14 @@ After fitting, the result is registered as an `ion-channel-model` entity in Enti
 - Figure summary JSON
 - Metadata: `nmodl_suffix`, `conductance_name`, `neuron_block`, `temperature_celsius`, `brain_region`, `subject`
 
+The model's `name` is the campaign name, `nmodl_suffix` is the resolved `ion_channel_name`, and `conductance_name` is `g<ion_channel_name>bar`. `temperature_celsius`, `brain_region` and `subject` are the resolved model properties. For an HCN model, `neuron_block` has a `nonspecific` current (`ihcn`) and no `useion`.
+
 Query the output:
 ```
-GET /api/entitycore/ion-channel-model?project_id=<project-id>
+GET /api/entitycore/ion-channel-model?authorized_project_id=<project-id>
 ```
+
+(or `authorized_public=true` for public models).
 
 ---
 
@@ -237,10 +308,11 @@ Simulation results (SONATA output files)
 ### Pre-requisite: Finding Ion Channel Models
 
 ```
-GET /api/entitycore/ion-channel-model?project_id=<project-id>
+GET /api/entitycore/ion-channel-model?authorized_project_id=<project-id>
+GET /api/entitycore/ion-channel-model?authorized_public=true
 ```
 
-Important fields: `id`, `nmodl_suffix`, `conductance_name`, `max_permeability_name`.
+The first lists the project's own models, the second public ones. Important fields: `id`, `nmodl_suffix`, `conductance_name`, `max_permeability_name`.
 
 ### Step 1: Generate the Simulation Campaign
 
@@ -258,7 +330,8 @@ Important fields: `id`, `nmodl_suffix`, `conductance_name`, `max_permeability_na
   },
   "initialize": {
     "type": "IonChannelModelSimulationScanConfig.Initialize",
-    "duration": 100.0,
+    "simulation_length": 1000.0,
+    "v_init": -80.0,
     "temperature": 34.0
   },
   "ion_channel_models": {
@@ -272,20 +345,34 @@ Important fields: `id`, `nmodl_suffix`, `conductance_name`, `max_permeability_na
     }
   },
   "stimuli": {
-    "step_current": {
-      "type": "<StimulusType>",
-      ...
+    "vclamp": {
+      "type": "SEClampSomaticStimulus",
+      "neuron_set": null,
+      "level1_duration": 250.0, "level1_voltage": -80.0,
+      "level2_duration": 500.0, "level2_voltage": [-60.0, -40.0, -20.0, 0.0, 20.0, 40.0],
+      "level3_duration": 250.0, "level3_voltage": -80.0
     }
   },
   "recordings": {
-    "voltage": {
-      "type": "<RecordingType>",
-      ...
+    "current": {
+      "type": "IonChannelVariableRecording",
+      "neuron_set": null,
+      "dt": 0.1,
+      "variable": {
+        "type": "IonChannelVariableForRecording",
+        "ion_channel_id": "<ion-channel-model-uuid>",
+        "variable_name": "ik_Kv1_1"
+      }
     }
   },
   "timestamps": {}
 }
 ```
+
+- `initialize` takes `simulation_length` (ms, default 1000), `v_init` (mV, default -80), `temperature` (°C) and `random_seed`; it rejects unknown fields, so `duration` is a 422.
+- **`conductance` is not applied (platform bug, 2026-12-09).** The simulation uses the `.mod` file's default conductance whatever value is requested (for Kv1.1, 1e-5 instead of the requested 1e-3 S/cm²). See Known Issues.
+- **Stimuli.** For channel characterization use voltage clamp. `SEClampSomaticStimulus` is a three-level clamp (`level{1,2,3}_duration` in ms, `level{1,2,3}_voltage` in mV) and takes no timestamps. A list on a level (above, `level2_voltage`) is a sweep: one simulation per value, as for an activation I–V. `MultiLevelSEClampSomaticStimulus` takes `duration_voltage`: a list of `{"type":"DurationVoltageCombination","duration":…,"voltage":…}` played back to back from t = 0. The current-clamp somatic stimuli (`ConstantCurrentClampSomaticStimulus`, …) are also accepted.
+- **Recordings.** `IonChannelVariableRecording` records one variable of a model: `variable_name` is a NEURON range variable, `<name>_<nmodl_suffix>` — the channel current is `i<ion>_<suffix>` (`ik_Kv1_1`, `ina_NaTg`; `ihcn_<suffix>` for an HCN model), the conductance `<conductance_name>_<nmodl_suffix>`, both fields of the IonChannelModel entity (e.g. `gKv1_1bar_Kv1_1_0001`). `SomaVoltageRecording` records the membrane voltage (`dt`, ms).
 
 ### Ion Channel Model Reference Types
 
@@ -304,7 +391,7 @@ Any numeric field can be a list to create a grid:
 "temperature": [22.0, 34.0, 37.0]
 ```
 
-This creates 3×3 = 9 simulations.
+This creates 3×3 = 9 simulations. Until the conductance bug (Known Issues) is fixed, a `conductance` sweep gives identical traces.
 
 ### Response
 
@@ -335,7 +422,7 @@ GET /api/entitycore/simulation?simulation_campaign_id=<campaign-id>
 }
 ```
 
-Note: The `task_type` for ion channel simulation execution is `ion_channel_model_simulation_execution` (legacy entity path using `Simulation` entity directly, not `task-config`).
+Note: The `task_type` for ion channel simulation execution is `ion_channel_model_simulation_execution` (legacy entity path using `Simulation` entity directly, not `task-config`). Run `POST /api/obi-one/declared/task/estimate` with the same body first (about 1 credit per simulation). Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]). A 500 `"Failed to submit task job"` here is the same launch failure as in Part 1 — see [[parameter-scan]], section "When /task/launch returns 500" (`#when-tasklaunch-returns-500`).
 
 ### Step 4: Monitor
 
@@ -343,6 +430,23 @@ Note: The `task_type` for ion channel simulation execution is `ion_channel_model
 GET /api/obi-one/declared/task/<job-id>
 GET /api/obi-one/declared/task/<job-id>/stream
 ```
+
+### Output
+
+One SONATA report per recording, `<recording-name>.h5` (above, `current.h5`), plus `spikes.h5`:
+
+- `/report/All/data` — the recorded variable over time
+- `/report/All/mapping/time` — `[start, stop, dt]`
+
+Read the reports with `libsonata.ElementReportReader`. Under voltage clamp, `spikes.h5` only marks the clamp steps that cross the spike threshold.
+
+As a sanity check, Kv1.1 under an SEClamp staircase gives an outward `ik` that grows with depolarization and is slightly inward at -80 mV (EK ≈ -77 mV).
+
+---
+
+## Known Issues
+
+- **Requested `conductance` is not applied in ion channel model simulations** (platform bug, present in obi-one main and entitysdk main/0.22.2 on 2026-12-09). obi-one's staging passes `{<conductance_name>: value}`, but entitysdk's `create_hoc_file` only reads the key `"conductance"`, so the `.mod` default is used (for Kv1.1, 1e-5 instead of the requested 1e-3 S/cm²). A conductance sweep gives identical traces.
 
 ---
 
@@ -365,7 +469,7 @@ GET /api/obi-one/declared/task/<job-id>/stream
 | Entity types | Generic (task-config) | Legacy (Simulation) | Generic (task-config) |
 | Campaign entity | `task-config` (type: `ion_channel_modeling__campaign`) | `SimulationCampaign` | `task-config` (type: `skeletonization__campaign`) |
 | Child config | `task-config` (type: `ion_channel_modeling__config`) | `Simulation` | `task-config` (type: `skeletonization__config`) |
-| Launch via | `/api/small-scale-simulator/ion-channel/build/run` | `/declared/task/launch` with `ion_channel_model_simulation_execution` | `/declared/task/launch` with `morphology_skeletonization` |
+| Launch via | `/declared/task/launch` with `ion_channel_fitting` | `/declared/task/launch` with `ion_channel_model_simulation_execution` | `/declared/task/launch` with `morphology_skeletonization` |
 | Config ID for launch | task-config child ID | Simulation entity ID | task-config child ID |
 
 ## Ion Channel Model Fields (EntityCore)
@@ -410,7 +514,8 @@ Record, as the session goes:
 **For fitting (Part 1):**
 - **Objective** — which channel, in which cell type / brain region / species, and what the model is for.
 - **Recordings used** — which ion-channel recordings, the experimental protocol behind them (voltage steps, holding potential, temperature, solutions if known), and why these recordings suit the channel being fitted.
-- **Model form** — the equations and gate exponents chosen, and the **biophysical justification**: which gating processes (activation, inactivation) are being represented and why that form is appropriate for this channel.
+- **Model form** — the model type, equations and gate exponents chosen, and the **biophysical justification**: which gating processes (activation, inactivation) are being represented and why that form is appropriate for this channel. For HCN, the reversal potential used and why.
+- **Model properties** — any property set rather than taken from the recordings (temperature, species, strain, brain region), and why.
 - **Fit outcome** — the fitted kinetic parameters with units, the resulting voltage-dependence (V½, slope, time constants), and how well the model reproduces the recorded traces. Include the fit-quality figures.
 - **Caveats** — temperature the fit is valid at, voltage range covered by the data, any gating process deliberately not modelled.
 

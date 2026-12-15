@@ -54,7 +54,7 @@ Base URLs:
 Before creating a campaign, you need mesh IDs:
 
 ```
-GET /api/entitycore/em-cell-mesh?project_id=<project-id>
+GET /api/entitycore/em-cell-mesh?authorized_project_id=<project-id>   # your project; use authorized_public=true for public data
 ```
 
 This returns available meshes in the project that can be skeletonized.
@@ -133,7 +133,7 @@ GET /api/entitycore/task-config?task_config_type=skeletonization__config&task_co
 
 The child config ID(s) are what you pass to estimate and launch.
 
-## Step 3: Estimate Cost (optional but recommended)
+## Step 3: Estimate Cost
 
 **Endpoint:** `POST /api/obi-one/declared/task/estimate`
 

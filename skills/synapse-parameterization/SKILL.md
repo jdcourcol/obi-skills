@@ -51,7 +51,7 @@ Base URLs: `https://staging.cell-a.openbraininstitute.org` / `https://cell-a.ope
 ## Pre-requisite: Find the Circuit
 
 ```
-GET /api/entitycore/circuit?project_id=<project-id>
+GET /api/entitycore/circuit?authorized_project_id=<project-id>   # your project; use authorized_public=true for public data
 ```
 
 Pick a circuit that already has connectivity (`number_connections`, `number_synapses` > 0) — parameterization assigns physiology to existing connections, it does not create them.
@@ -70,7 +70,7 @@ GET /api/entitycore/task-config?task_config_type=circuit_synaptic_physiology_ass
 
 ## Step 3: Estimate Cost (optional)
 
-`POST /api/obi-one/declared/task/estimate` with `{ "task_type": "circuit_synaptic_physiology_assignment", "config_id": "<child-config-uuid>" }`.
+`POST /api/obi-one/declared/task/estimate` with `{ "task_type": "circuit_synaptic_physiology_assignment", "config_id": "<child-config-uuid>" }`. Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]).
 
 ## Step 4: Launch the Job
 
@@ -119,4 +119,4 @@ Do **not** log endpoints, campaign-vs-config mechanics, cost estimates, job poll
 
 - **Entities** — `https://{domain}/app/entity/{id}`. Link the input circuit and the parameterized output circuit; link id cells in the provenance table.
 - **Sandbox files** — parameter-distribution and PSP/PSC plots: `download_url` from `{obi}:get-sandbox-download-url` with `/files/` → `/lab/tree/`.
-- **Launched campaigns** — parameterization lives under the **Build** activity: `https://{domain}/app/virtual-lab/{vlab_id}/{project_id}/workflows?tactivity=build&ttype=circuit_synaptic_physiology_assignment_campaign`.
+- **Launched campaigns** — parameterization lives under the **Build** activity: `https://{domain}/app/virtual-lab/{vlab_id}/{project_id}/workflows?tactivity=build&ttype=circuit_synaptic_physiology_campaign`.

@@ -11,7 +11,7 @@ This skill describes the OBI/BBP platform mechanics: what a circuit is, how to g
 > **Client-agnostic.** The Python/HTTP snippets below work from any environment with network access to the OBI APIs and appropriate credentials — an OBI sandbox Python execution tool, a local script, another agent surface. In **Claude Chat**, this compute runs via the OBI MCP connector's `execute-python`/`execute-shell` tools; getting results back to the user is a separate concern, handled by [[chat-obi-sandbox-bridge]]. Throughout this doc, `{obi}` stands for whatever that connector is named when one is in use (e.g. `{obi}:execute-python`); when no such connector exists, run the same code directly.
 
 > **Generic skills this one builds on — follow them, don't re-derive:**
-> - [[obi-sandbox-auth]] — how to obtain the credentials every snippet here assumes. In particular, **a Neurodamus/CoreNeuron simulation of more than 20 neurons requires the offline-access consent flow before launch** — obi-one routes anything above that scale to cluster resources automatically. Run that check before configuring the campaign, not after. (Brian2 and inait simulations never need it.)
+> - [[obi-sandbox-auth]] — how to obtain the credentials every snippet here assumes. In particular, **a Neurodamus/CoreNeuron simulation of more than 20 neurons requires the offline-access consent flow before launch** — obi-one routes anything above that scale to cluster resources automatically. Run that check before configuring the campaign, not after. (Brian2, NEST and inait simulations never need it.)
 > - [[chat-obi-sandbox-bridge]] — (Claude Chat / Claude Desktop) getting circuits, result files, and plots back to the user.
 > - [[obi-logbook]] — **mandatory** whenever this skill is used in service of a scientific question. See the Logbook section below.
 > - [[obi-links]] — every entity id, sandbox file, and launched campaign handed to the user goes out as a hyperlink, never as a bare UUID or path. The "Frontend links" section below is its circuit/simulation specialisation.
@@ -22,10 +22,10 @@ This skill describes the OBI/BBP platform mechanics: what a circuit is, how to g
 > ```python
 > import requests, os, json
 > env = os.environ.get("OBI_ENVIRONMENT", "staging")
-> prefix = "staging." if env == "staging" else ""
+> host = "https://staging.cell-a.openbraininstitute.org" if env == "staging" else "https://cell-a.openbraininstitute.org"
 > specs = {
->     "entitycore": f"https://{prefix}openbraininstitute.org/api/entitycore/openapi.json",
->     "obi-one":    f"https://{prefix}openbraininstitute.org/api/obi-one/openapi.json",
+>     "entitycore": f"{host}/api/entitycore/openapi.json",
+>     "obi-one":    f"{host}/api/obi-one/openapi.json",
 > }
 > for name, url in specs.items():
 >     r = requests.get(url)
@@ -98,7 +98,7 @@ Confirmed from `entitycore`'s `app/db/model.py` (relationships) and `app/db/type
 
 | Entity | Kind | Notes |
 |---|---|---|
-| `Circuit` | Entity | `root_circuit_id → Circuit` (self-referential: the **topmost** ancestor in the derivation hierarchy, not the direct predecessor — the direct **parent** is a `Derivation` link, `used` = parent, `generated` = this circuit; when registering a derived circuit pass only the parent and the root is derived from it, see [[data-integration-api]]); `atlas_id → BrainAtlas`; fields: `build_category`, `scale`, `has_morphologies`/`has_point_neurons`/`has_electrical_cell_models`/`has_spines` (bools), `number_neurons`, `number_synapses`, `number_connections`. Real assets (verified on a live circuit): `circuit.gz` (single archive — the **download fallback**), `sonata_circuit` (directory asset — **stage this with `stage_circuit`, never download directly**: over raw HTTP it's an unbounded S3 prefix that times out, but staging resolves it as symlinks from the mounted store at any size), plus visualization extras (`main.png`, `circuit_visualization.webp`, `network_stats_*.webp`, `node_stats.webp`, `circuit_connectivity_matrices` (directory)). No FK to `MEModel` (see above) — a circuit's per-neuron biophysics lives only in its SONATA files. |
+| `Circuit` | Entity | `root_circuit_id → Circuit` (self-referential: the **topmost** ancestor in the derivation hierarchy, not the direct predecessor — the direct **parent** is a `Derivation` link, `used` = parent, `generated` = this circuit; when registering a derived circuit pass only the parent and the root is derived from it, see [[data-integration-api]]); `atlas_id → BrainAtlas`; fields: `build_category`, `scale`, `has_morphologies`/`has_point_neurons`/`has_electrical_cell_models`/`has_spines` (bools), `number_neurons`, `number_synapses`, `number_connections`. Real assets (verified on a live circuit): `circuit.tar.gz` (single archive — the **download fallback**; older circuits may name it `circuit.gz`), `sonata_circuit` (directory asset — **stage this with `stage_circuit`, never download directly**: over raw HTTP it's an unbounded S3 prefix that times out, but staging resolves it as symlinks from the mounted store at any size), plus visualization extras (`main.png`, `circuit_visualization.webp`, `network_stats_*.webp`, `node_stats.webp`, `circuit_connectivity_matrices` (directory)). No FK to `MEModel` (see above) — a circuit's per-neuron biophysics lives only in its SONATA files. |
 | `SimulationCampaign` | Entity | overall campaign spec/config asset |
 | `SimulationGeneration` | Activity (not Entity) | provenance: "the config-generation process ran" |
 | `Simulation` | Entity | one grid point's SONATA simulation config; `simulation_campaign_id → SimulationCampaign`; carries `scan_parameters` (JSON, e.g. which amplitude this one is) |
@@ -106,13 +106,13 @@ Confirmed from `entitycore`'s `app/db/model.py` (relationships) and `app/db/type
 | `SimulationResult` | Entity | `simulation_id → Simulation`; the actual output data (see below) |
 
 `generate-grid` creates: 1× `SimulationCampaign` + 1× `SimulationGeneration` (activity) + N× `Simulation` (one per grid point) — **pure config generation, nothing has run yet.**
-`run-batch` creates: 1× `SimulationExecution` (activity) per simulation, and on completion, 1× `SimulationResult` per execution (found via the execution's `generated` field).
+Launching (see [Estimate and launch](#list-simulations-in-a-campaign-estimate-and-launch)) creates: 1× `SimulationExecution` (activity) per simulation, and on completion, 1× `SimulationResult` per execution (found via the execution's `generated` field).
 
 ---
 
 ## Finding and acquiring a circuit from EntityCore
 
-> **Stage, don't download — especially for large entities.** When a `LocalAssetStore` is available (always the case in the OBI sandbox, where the entitycore S3 bucket is mounted at `/data`), **prefer `entitysdk`'s `stage_circuit` over downloading `circuit.gz`.** Staging fetches the `sonata_circuit` directory with strategy `link_or_download`: it checks the local mount first and **symlinks** the already-present files instead of transferring any bytes. For a circuit this is the difference between an instant filesystem `symlink` and copying/transferring gigabytes — the cost of staging is independent of circuit size, so the larger the entity, the more decisive the win. Download `circuit.gz` only as a fallback when **no** local store is mounted (e.g. a local script with network-only access). The same rule applies to every large directory-backed entity (circuits, staged simulations, SONATA-from-ME-model) — reach for the matching `stage_*` helper before any `download_*`/`requests.get(.../download)` path. See [Staging a circuit](#staging-a-circuit-preferred) below and the "Decision rule — stage over download" note in [[data-integration-api]] ("Registering a (modified) circuit to EntityCore").
+> **Stage, don't download — especially for large entities.** When a `LocalAssetStore` is available (always the case in the OBI sandbox, where the entitycore S3 bucket is mounted at `/data`), **prefer `entitysdk`'s `stage_circuit` over downloading `circuit.tar.gz`.** Staging fetches the `sonata_circuit` directory with strategy `link_or_download`: it checks the local mount first and **symlinks** the already-present files instead of transferring any bytes. For a circuit this is the difference between an instant filesystem `symlink` and copying/transferring gigabytes — the cost of staging is independent of circuit size, so the larger the entity, the more decisive the win. Download `circuit.tar.gz` only as a fallback when **no** local store is mounted (e.g. a local script with network-only access). The same rule applies to every large directory-backed entity (circuits, staged simulations, SONATA-from-ME-model) — reach for the matching `stage_*` helper before any `download_*`/`requests.get(.../download)` path. See [Staging a circuit](#staging-a-circuit-preferred) below and the "Decision rule — stage over download" note in [[data-integration-api]] ("Registering a (modified) circuit to EntityCore").
 
 ### List/filter circuits
 
@@ -130,7 +130,10 @@ headers = {
     "project-id": project,
 }
 env = os.environ.get("OBI_ENVIRONMENT", "staging")
-base = f"https://{'staging.' if env == 'staging' else ''}openbraininstitute.org/api/entitycore"
+# Use the cell-a API host. The bare openbraininstitute.org domain 302-redirects to www.,
+# and requests drops the Authorization header on that redirect → 401.
+host = f"https://{'staging.' if env == 'staging' else ''}cell-a.openbraininstitute.org"
+base = f"{host}/api/entitycore"
 
 # Filter server-side for what THIS task actually needs — brain region, scale, name pattern —
 # don't default to a specific circuit name/family just because it's familiar or was used before.
@@ -143,7 +146,7 @@ resp = requests.get(f"{base}/circuit", headers=headers, params={
 })
 circuits = resp.json().get("data", [])
 for c in circuits:
-    gz = next((a for a in c.get("assets", []) if a.get("path") == "circuit.gz" and not a.get("is_directory")), None)
+    gz = next((a for a in c.get("assets", []) if a.get("path") in ("circuit.tar.gz", "circuit.gz") and not a.get("is_directory")), None)
     if gz:
         print(f"{c['name']}  neurons={c.get('number_neurons')}  circuit_id={c['id']}  asset_id={gz['id']}")
 ```
@@ -186,14 +189,14 @@ circuit_config_path = stage_circuit(
 
 Inspect the staged tree before assuming file layout — it varies by circuit. For single-neuron circuits, the key file is typically a `.hoc` biophysical model under `components/biophysical_neuron_models/`. Because staged files may be symlinks into the read-only mount, **copy any file you intend to edit** before modifying it (see "Modifying a circuit" in [[data-integration-api]]).
 
-### Download `circuit.gz` — fallback when no local store is mounted
+### Download `circuit.tar.gz` — fallback when no local store is mounted
 
-Use this only when staging is not available (e.g. a local script with network-only access and no mounted `/data` bucket). **If you do download, always take the `circuit.gz` asset — never the `sonata_circuit` directory asset.** The directory is an unbounded S3 prefix that will time out; `circuit.gz` is a single archived file. The download endpoint returns a 307 redirect to a signed S3 URL — follow it (most HTTP clients do this by default with `allow_redirects=True`).
+Use this only when staging is not available (e.g. a local script with network-only access and no mounted `/data` bucket). **If you do download, always take the archive asset (`circuit.tar.gz`; `circuit.gz` on some older circuits) — never the `sonata_circuit` directory asset.** The directory is an unbounded S3 prefix that will time out; the archive is a single file. The download endpoint returns a 307 redirect to a signed S3 URL — follow it (most HTTP clients do this by default with `allow_redirects=True`).
 
 ```python
 circuit_id = "<CIRCUIT_ID>"
-asset_id   = "<circuit.gz ASSET_ID>"
-out_path   = "<LOCAL_PATH>/circuit.gz"
+asset_id   = "<circuit.tar.gz ASSET_ID>"
+out_path   = "<LOCAL_PATH>/circuit.tar.gz"
 
 resp = requests.get(
     f"{base}/circuit/{circuit_id}/assets/{asset_id}/download",
@@ -205,17 +208,30 @@ with open(out_path, "wb") as f:
         f.write(chunk)
 ```
 
-Then extract with `tar -xzf circuit.gz -C <dest>/` and inspect the extracted tree before assuming file layout — it varies by circuit. For single-neuron circuits, the key file is typically a `.hoc` biophysical model under `components/biophysical_neuron_models/`.
+Then extract with `tar -xzf circuit.tar.gz -C <dest>/` and inspect the extracted tree before assuming file layout — it varies by circuit. For single-neuron circuits, the key file is typically a `.hoc` biophysical model under `components/biophysical_neuron_models/`.
 
 ---
 
 ## Configuring and running a simulation (obi-one)
 
-The obi-one API drives simulations via a config object → validate → generate-grid → run-batch → poll pipeline. Prefer calling these existing obi-one endpoints over reimplementing simulation logic from scratch in a sandbox — obi-one's `CircuitSimulationScanConfig` is the supported, reproducible path. For a standalone `MEModel` instead of a `Circuit`, the equivalent type is `MEModelSimulationScanConfig` (`initialize.circuit` takes an ME-model ID; `stimuli`/`recordings`/`neuronal_manipulations` follow the same dict-of-blocks shape) — its generate endpoint is `/generated/me-model-simulation-scan-config-generate-grid`. Both types execute through the same backend (`bluecellulab.CircuitSimulation`, run on the small-scale-simulator/Bluenaas service via `run-batch`) — there is no separate execution path for single-cell vs. circuit.
+The obi-one API drives simulations via a config object → validate → generate-grid → estimate → launch → poll pipeline. Prefer calling these existing obi-one endpoints over reimplementing simulation logic from scratch in a sandbox — obi-one's `CircuitSimulationScanConfig` is the supported, reproducible path. For a standalone `MEModel` instead of a `Circuit`, the equivalent type is `MEModelSimulationScanConfig` (`initialize.circuit` takes an ME-model ID; `stimuli`/`recordings`/`neuronal_manipulations` follow the same dict-of-blocks shape) — its generate endpoint is `/generated/me-model-simulation-scan-config-generate-grid`.
+
+**The platform simulates circuits with four simulators: NEURON (Neurodamus), NEST, Brian2 and inait.** Pick the scan config from the circuit's `target_simulator` field (`GET /circuit/{id}`; filterable with `target_simulator=` on `GET /circuit`). Never tell the user a circuit can't be simulated because of its simulator before checking this table; if in doubt, look for the generate endpoint in the obi-one OpenAPI spec.
+
+| `target_simulator` | Scan config `type` | Generate endpoint (`/generated/...`) | `circuit_simulation` resolves to |
+|---|---|---|---|
+| `NEURON`, `CORENEURON` | `CircuitSimulationScanConfig` | `circuit-simulation-scan-config-generate-grid` | `circuit_simulation_neurodamus_machine` (≤ 20 neurons) or `..._cluster` (above) |
+| `NEST` (simplified point-neuron circuits) | `NestCircuitSimulationScanConfig` | `nest-circuit-simulation-scan-config-generate-grid` | `circuit_simulation_nest_machine` |
+| `Brian2` | `Brian2CircuitSimulationScanConfig` | `brian-2-circuit-simulation-scan-config-generate-grid` | `circuit_simulation_brian2_machine` |
+| `LearningEngine` (inait) | `LearningEngineCircuitSimulationScanConfig` | `learning-engine-circuit-simulation-scan-config-generate-grid` | `circuit_simulation_inait_machine` |
+
+Whatever the simulator, launch each simulation with `task_type: "circuit_simulation"` (see [Estimate and launch](#list-simulations-in-a-campaign-estimate-and-launch)); obi-one picks the machine from the generated config's `target_simulator`.
+
+**NEST and Brian2 simulations run as a single-node job on one machine, whatever the circuit size.** There is no cluster variant, so they never need offline consent, and each simulation is charged one flat price rather than by neuron count (an 8-neuron NEST or Brian2 simulation was estimated at 20 credits on staging, 2026-12-11). The NEST machine has 8 GB of memory, which is why NEST recordings are capped (see below).
 
 > **`scale=single` circuits are synaptomes — use [[synaptome-simulation-api]], not `CircuitSimulationScanConfig`.** A synaptome is registered as a `Circuit`, but the generic config here produces a campaign that runs yet won't open in the UI. Route off `scale`: `single` → [[synaptome-simulation-api]]; all other scales → `CircuitSimulationScanConfig` below.
 
-**Stimulus/recording targeting:** stimuli default to the soma (class names like `ConstantCurrentClampSomaticStimulus` bake this in) or target a whole `neuron_set`. As of a recent obi-one change (`MorphologyLocationsReference`, merged 2026-07-31 — check this is still current), stimuli can *also* target a set of non-soma points generated by a `morphology_locations` block (`RandomMorphologyLocations`, `ClusteredMorphologyLocations`, `PathDistanceMorphologyLocations`, and grouped/path-distance variants) — there is no way to specify one literal `(section_id, offset)` directly through the scan-config API; constrain a generator to produce exactly one point instead. **Recordings do not yet support morphology-location targeting** — only soma recording is exposed through the scan-config API, even though the underlying SONATA `reports` format supports arbitrary sections.
+**Stimulus/recording targeting:** stimuli default to the soma (class names like `ConstantCurrentClampSomaticStimulus` bake this in) of every biophysical cell, or target a `neuron_set` — given as a `BiophysicalNeuronSetReference` to a block in the top-level `neuron_sets` dict (see the [pair example](#example-paired-neuron-stimulate-pre-record-both)); `initialize.node_set` restricts the whole simulation the same way. As of a recent obi-one change (`MorphologyLocationsReference`, merged 2026-07-31 — check this is still current), stimuli can *also* target a set of non-soma points generated by a `morphology_locations` block (`RandomMorphologyLocations`, `ClusteredMorphologyLocations`, `PathDistanceMorphologyLocations`, and grouped/path-distance variants) — there is no way to specify one literal `(section_id, offset)` directly through the scan-config API; constrain a generator to produce exactly one point instead. Recordings can target the same points: `MorphologyLocationVoltageRecording` (and `TimeWindowMorphologyLocationVoltageRecording`) take a `morphology_locations` reference, alongside the soma recordings (`SomaVoltageRecording`, `TimeWindowSomaVoltageRecording`).
 
 ### Config shape
 
@@ -244,7 +260,7 @@ def make_config(circuit_id, campaign_name, amplitude=0.4):
                 "duration": 600.0,
                 "timestamp_offset": 200.0
                 # no "delay" field — use timestamp_offset for start time (see Known Issues)
-                # do NOT add neuron_set here (see Known Issues)
+                # no neuron_set → every biophysical cell gets this current
             }
         },
         "timestamps": {},
@@ -254,10 +270,83 @@ def make_config(circuit_id, campaign_name, amplitude=0.4):
 
 **Always include a real stimulus** — an empty `"stimuli": {}` silently runs a simulation with no injected current, producing no spikes and no meaningful output.
 
+#### Example: paired neuron (stimulate pre, record both)
+
+The template above drives *every* cell, which for a pair makes the postsynaptic cell fire on its own and hides the connection. For a `pair` circuit, define the cells as `neuron_sets` and reference them. Node ids are 0-based within the biophysical population; in an extracted circuit read them from `id_mapping.json` (see [[circuit-extraction]]).
+
+**Drive the pre cell at ~1.5–2× its own `threshold_current`**, read from the circuit's node `dynamics_params`. A fixed amplitude can miss: 0.15 nA was below the threshold of a tested presynaptic cell (0.232 nA), so it never fired.
+
+**Start the step at ≥ 1000 ms (recommended).** obi-one writes `init_depleted: true` for `ProbAMPANMDA_EMS` and `ProbGABAAB_EMS` synapses (hard-coded, not settable from the scan config; `extracellular_calcium_concentration` is settable, default 1.1 mM). Synapses start with empty vesicle pools that refill over the depression time constant (~0.5 s for PC→PC). With the step at 100 ms the postsynaptic cell showed no PSP; with the step at 1000 ms (the example below, tested 2026-12-09) the same pair gave +0.11 and +0.23 mV PSPs peaking ~8 ms after each presynaptic spike.
+
+```python
+import h5py
+pop = "<biophysical population name>"
+with h5py.File("<staged circuit>/<nodes file>.h5") as f:   # the nodes_file listed in circuit_config.json
+    threshold = f[f"nodes/{pop}/0/dynamics_params/threshold_current"][:]   # nA, one per node
+pre_amp = 2 * float(threshold[1])   # pre is node 1 below
+
+config = make_config(circuit_id, "pair: pre → post")
+config["neuron_sets"] = {
+    "pre":  {"type": "BiophysicalPopulationIDNeuronSet", "population": pop,
+             "neuron_ids": {"type": "NamedTuple", "name": "pre", "elements": [1]}},
+    "pair": {"type": "BiophysicalPopulationIDNeuronSet", "population": pop,
+             "neuron_ids": {"type": "NamedTuple", "name": "pair", "elements": [0, 1]}},
+}
+ref = lambda name: {"type": "BiophysicalNeuronSetReference", "block_dict_name": "neuron_sets", "block_name": name}
+config["initialize"]["simulation_length"] = 1300.0   # step starts at 1000 ms: synapses start depleted
+config["stimuli"]["current_step"].update(
+    {"neuron_set": ref("pre"), "amplitude": pre_amp, "timestamp_offset": 1000.0, "duration": 100.0})
+config["recordings"]["soma_voltage"]["neuron_set"] = ref("pair")
+```
+
+Then look for postsynaptic PSPs a few ms after each presynaptic spike. Expect 0.1–1 mV EPSPs, with failures.
+
+#### Point-neuron circuits (NEST, Brian2)
+
+A simplified circuit (see the circuit simplification workflow) has `nest_point` or `brian2_point` populations plus `virtual` populations for its projections, and no morphologies. Its scan config has the same blocks as above, with these differences:
+
+- `type` is `NestCircuitSimulationScanConfig` (or `Brian2CircuitSimulationScanConfig`), and `initialize.type` is `"<that type>.Initialize"`.
+- Neuron sets are point-neuron sets: reference them with `PointNeuronSetReference` (`VirtualNeuronSetReference` for spike sources), and define them as `AllPointNeurons`, `PointPopulationIDNeuronSet`, `PointPopulationNeuronSet`, `PointPopulationPropertyNeuronSet` or `PointPopulationPredefinedNeuronSet`. A `Biophysical...` set is rejected.
+- NEST stimuli: `ConstantCurrentClampSomaticStimulus`, `LinearCurrentClampSomaticStimulus`, `MultiPulseCurrentClampSomaticStimulus`, `SimulationDtSinusoidalCurrentClampSomaticStimulus`, and the spike stimuli (e.g. `SinusoidalPoissonSpikeStimulus`, `FullySynchronousSpikeStimulus`), which replay spikes from the virtual populations. Amplitudes are in nA, as for NEURON. Brian2 adds `Brian2DirectPoissonStimulus`.
+- NEST recordings: `SomaVoltageRecording` or `TimeWindowSomaVoltageRecording`, with `dt` a multiple of 0.025 ms. **Without a `neuron_set`, a recording covers every point neuron**, and a NEST job can hold at most 40 million samples (neurons × frames); generate-grid refuses more. Record a small neuron set or use a coarse `dt`.
+- Brian2 recordings: `SimulationDtSomaVoltageRecording` or `SimulationDtTimeWindowSomaVoltageRecording`. They have no `dt` field and record every simulation step; `SomaVoltageRecording` is rejected.
+- Point-neuron nodes have no `threshold_current`, so the "1.5–2× threshold" rule above does not apply. Their model parameters (`C_m`, `g_L`, `E_L`, `V_th`, …) are node attributes in the circuit. On staging, 0.5 nA for 600 ms made L5/L6 cells fire repeatedly in both a LIF (`iaf_psc_alpha`) and an AdEx (`aeif_cond_alpha`) circuit; check the spike counts and adjust.
+- Voltage traces from NEST show no spike peaks: a point neuron resets at threshold, so the trace tops out near `V_th`. Brian2 AdEx traces rise towards `V_peak` before the reset. Use `spikes.h5` for spike times.
+
+```python
+def make_nest_config(circuit_id, campaign_name, amplitude=0.5):
+    return {
+        "type": "NestCircuitSimulationScanConfig",
+        "info": {"campaign_name": campaign_name, "campaign_description": "..."},
+        "initialize": {
+            "type": "NestCircuitSimulationScanConfig.Initialize",
+            "circuit": {"type": "CircuitFromID", "id_str": circuit_id},
+            "simulation_length": 1000.0,
+            "v_init": -70.0,
+            "random_seed": 1,
+        },
+        "neuron_sets": {
+            "recorded": {"type": "PointPopulationIDNeuronSet", "population": "<nest_point population>",
+                         "neuron_ids": {"type": "NamedTuple", "name": "recorded", "elements": [0, 1, 2]}},
+        },
+        "stimuli": {
+            "current_step": {"type": "ConstantCurrentClampSomaticStimulus",
+                             "amplitude": amplitude, "duration": 600.0, "timestamp_offset": 200.0},
+        },
+        "recordings": {
+            "soma_voltage": {"type": "SomaVoltageRecording", "dt": 0.1,
+                             "neuron_set": {"type": "PointNeuronSetReference",
+                                            "block_dict_name": "neuron_sets", "block_name": "recorded"}},
+        },
+    }
+```
+
+Generate with the endpoint from the table above (`/generated/nest-circuit-simulation-scan-config-generate-grid`), then list, estimate and launch exactly as below.
+
 ### Validate, then smoke-test generate
 
 ```python
-base_obi = f"https://{'staging.' if env == 'staging' else ''}openbraininstitute.org/api/obi-one"
+base_obi = f"{host}/api/obi-one"
 
 resp = requests.post(f"{base_obi}/config-validation/validate",
                      headers={**headers, "Content-Type": "application/json"},
@@ -266,7 +355,7 @@ result = resp.json()
 print(f"valid={result['valid']}  errors={result['errors']}")
 ```
 
-**Validate passing ≠ generate-grid will succeed.** `/config-validation/validate` only checks schema/types; it does not catch generate-grid failures (e.g. the `neuron_set` bug below). Always smoke-test `generate-grid` on a real circuit — e.g. by sweeping stimulus amplitude on a control circuit — before committing to a full campaign, since a generate failure here means every dependent campaign will fail too.
+**Validate passing ≠ generate-grid will succeed.** `/config-validation/validate` only checks schema/types; it does not catch generate-grid failures (e.g. a deprecated `NeuronSetReference`, which validates but 422s at generate — see Known Issues). Always smoke-test `generate-grid` on a real circuit — e.g. by sweeping stimulus amplitude on a control circuit — before committing to a full campaign, since a generate failure here means every dependent campaign will fail too.
 
 ```python
 resp = requests.post(
@@ -318,56 +407,58 @@ https://{hub_host}/user/{username}/{server_id}/lab/tree/{absolute path, minus th
 
 Take it from the `download_url` returned by `{obi}:get-sandbox-download-url` — same URL with `/files/` swapped for `/lab/tree/` (`download_url.replace("/files/", "/lab/tree/", 1)`). The path keeps its `home/jovyan` prefix, since the Jupyter root is `/`. Link the containing directory when there are several files. The link is tied to the current sandbox instance, so hand it out in the reply and keep plain paths in the logbook. See [[obi-links]].
 
-### List simulations in a campaign and launch them
+### List simulations in a campaign, estimate, and launch
+
+**Do the token exchange in [[obi-sandbox-auth]] (Trigger 1) before launching — best at session start.** Without it no login token is stored for the session and every launch fails, whatever the simulator (staging, 2026-12-11: a NEST launch returned 500, then 200 right after the exchange).
+
+The children of a simulation campaign are `Simulation` entities, not task-configs — list them by `simulation_campaign_id`. Estimate and launch each simulation id with `task_type: "circuit_simulation"`, whatever the simulator; obi-one resolves it from the simulator and, for NEURON, the circuit's neuron count (≤ 20 → `circuit_simulation_neurodamus_machine`, e.g. 10 credits for a pair or a 10-cell circuit; > 20 → the cluster variant, which needs offline consent first, see [[obi-sandbox-auth]]; NEST, Brian2 and inait → their own machine task, see the [table](#configuring-and-running-a-simulation-obi-one)). Estimating with the **campaign** id returns a 500.
+
+**This is the only launch route for a circuit simulation campaign; it is the one the web app uses.** Do not launch through `small-scale-simulator` endpoints such as `/circuit/simulation/run-batch`: they serve the web app's interactive viewers, not campaigns, and a failure there says nothing about the config.
 
 ```python
-base_ec = f"https://{'staging.' if env == 'staging' else ''}openbraininstitute.org/api/entitycore"
+base_ec = f"{host}/api/entitycore"
 
 resp = requests.get(f"{base_ec}/simulation", headers=headers,
                     params={"simulation_campaign_id": campaign_id, "page_size": 50})
 simulation_ids = [s["id"] for s in resp.json().get("data", [])]
 
-# Fire run-batch. Confirm HTTP 202 via streaming (read first chunk only, then stop) —
-# run-batch streams progress indefinitely; consuming the whole body hangs.
-# Read-side timeouts on the streaming response raise ConnectionError, not Timeout — catch both.
-sss_base = f"https://{'staging.' if env == 'staging' else ''}cell-a.openbraininstitute.org/api/small-scale-simulator"
-with requests.Session() as s:
-    try:
-        resp = s.post(f"{sss_base}/circuit/simulation/run-batch", headers=headers,
-                      json={"simulation_ids": simulation_ids}, stream=True, timeout=10)
-        if resp.status_code in (200, 202):
-            for chunk in resp.iter_content(chunk_size=256):
-                break  # confirm streaming started, then stop
-        else:
-            print(f"ERROR: {resp.status_code} {resp.text[:300]}")
-    except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
-        pass  # expected — streaming body doesn't close cleanly
+for sim_id in simulation_ids:
+    body = {"task_type": "circuit_simulation", "config_id": sim_id}
+    est = requests.post(f"{base_obi}/declared/task/estimate", headers=headers, json=body).json()
+    print(sim_id, est["cost"], est["parameters"])
+
+# Show the user the total cost and wait for their go-ahead (and, above 20 neurons,
+# their offline-access consent) before launching.
+for sim_id in simulation_ids:
+    body = {"task_type": "circuit_simulation", "config_id": sim_id}
+    launched = requests.post(f"{base_obi}/declared/task/launch", headers=headers, json=body)
+    print(launched.status_code, launched.text[:300])       # → {task_type, config_id, activity_id, job_id}
 ```
 
+A launch 500 `"Failed to submit task job"` is the missing token exchange above, not a config error — see [[parameter-scan]], section "When /task/launch returns 500" (`#when-tasklaunch-returns-500`).
 ### Poll until done
 
 ```python
 # Correct query param is used__id (not simulation_id) — confirmed from EntityCore OpenAPI spec.
 # The wrong param silently returns records with sim_id=None.
 resp = requests.get(f"{base_ec}/simulation-execution", headers=headers,
-                    params={"used__id": sim_id, "page_size": 5})
-executions = resp.json().get("data", [])
-e = executions[0] if executions else {}
-print(f"status={e.get('status', 'no record yet')}  ended={e.get('end_time')}")
+                    params={"used__id": sim_id, "page_size": 20})
+for e in resp.json().get("data", []):   # one per launch attempt
+    print(f"status={e['status']}  ended={e.get('end_time')}  generated={len(e.get('generated') or [])}")
 ```
 
-Call this repeatedly (as separate calls, not in a loop with `time.sleep()` — many sandbox execution environments cap a single call at ~30s, and a `sleep(20)` will hit that) until status is `done`. A 9-neuron, 1000ms simulation typically takes 3–10 minutes wall-clock.
+Call this repeatedly (as separate calls, not in a loop with `time.sleep()` — many sandbox execution environments cap a single call at ~30s, and a `sleep(20)` will hit that) until one execution has status `done`. A simulation can have several executions: failed launch attempts leave `status: error` executions with empty `generated`. A 9-neuron, 1000ms NEURON simulation typically takes 3–10 minutes wall-clock; an 8-neuron, 1000 ms NEST simulation took 15 s to 1 min on staging, and a Brian2 one about 2 min including about 1 min queued.
 
 ---
 
 ## Simulation outputs
 
-Once execution completes, results are stored as `simulation-result` entities linked to the execution's `generated` field — not on the simulation itself:
+Once execution completes, results are stored as `simulation-result` entities linked to the `done` execution's `generated` field — not on the simulation itself:
 
 ```python
 resp = requests.get(f"{base_ec}/simulation-execution", headers=headers,
-                    params={"used__id": sim_id, "page_size": 5})
-e = resp.json().get("data", [{}])[0]
+                    params={"used__id": sim_id, "page_size": 20})
+e = next(x for x in resp.json().get("data", []) if x.get("status") == "done")   # skip `error` attempts
 result_id = next((g["id"] for g in (e.get("generated") or []) if g.get("type") == "simulation_result"), None)
 
 resp = requests.get(f"{base_ec}/simulation-result/{result_id}", headers=headers)
@@ -406,13 +497,15 @@ What you do with these arrays (plotting, statistics) is presentation/analysis, n
 
 ---
 
-## Known Issues (as of 2026-07, staging)
+## Known Issues (as of 2026-12, staging and production)
 
+- **NEST, Brian2 and inait circuits are supported**, each with its own scan config and generate endpoint; see the [simulator table](#configuring-and-running-a-simulation-obi-one). Check the circuit's `target_simulator` before saying a simulation can't be run.
+- **A launch 500 is not a bad config.** `/declared/task/launch` returning 500 "Failed to submit task job" almost always means the token exchange in [[obi-sandbox-auth]] was skipped: do it and launch again (see [Estimate and launch](#list-simulations-in-a-campaign-estimate-and-launch)). Each failed attempt leaves a `simulation-execution` with `status: error`; ignore those once a later one is `done`. Never switch to another endpoint to work around it.
 - **`scale=single` circuits use the synaptome endpoint, not this one** — a `CircuitSimulationScanConfig` campaign for one runs but won't open in the UI, and `/config-validation/validate` won't catch it. See [[synaptome-simulation-api]] and the routing note above.
-- **`neuron_set` in stimulus blocks is broken.** Do not add a `neuron_set` field to any stimulus block in `CircuitSimulationScanConfig` — even a valid value causes a 500 on `generate-grid`. Omit the field entirely.
+- **`neuron_set` must be a `BiophysicalNeuronSetReference`** (NEURON circuits; point-neuron circuits use `PointNeuronSetReference`, see [Point-neuron circuits](#point-neuron-circuits-nest-brian2)) to a block in the top-level `neuron_sets` dict (verified on prod 2026-12-08, generate-grid 200, config gets `"node_set": "<block>"`). The deprecated `NeuronSetReference` passes `/config-validation/validate` but fails `generate-grid` with 422. Never put an inline neuron set in a stimulus or recording.
+- **Use the `cell-a` API host.** `https://openbraininstitute.org/api/...` 302-redirects to `www.`, and `requests` drops the `Authorization` header on that redirect → 401.
 - **No `delay` field on `ConstantCurrentClampSomaticStimulus`.** Use `timestamp_offset` (ms) instead; `delay` causes a 422 `extra_forbidden` error.
 - **Poll with `used__id`, not `simulation_id`.** The correct EntityCore query param on `/simulation-execution` is `used__id=<sim_id>`. The wrong name silently returns all records with `sim_id=None` rather than erroring.
-- **`run-batch` raises `ConnectionError`, not `Timeout`,** when the streaming response times out on read. Catch both `requests.exceptions.Timeout` and `requests.exceptions.ConnectionError`. Better: `stream=True`, read only the first chunk to confirm 202, then stop.
 - **No `register_emodel` helper.** `obi_one.db_sdk.registration.circuit` ships `register_circuit` but not an emodel equivalent — use `entitysdk` directly for that entity type.
 - **Empty `stimuli: {}` is a silent no-op**, not an error — always include a real stimulus.
 - **Don't `sleep()` inside a single tool/execution call** if the environment has a short per-call timeout (commonly ~30s) — poll via repeated separate calls instead.
@@ -439,7 +532,7 @@ When this runs on the OBI sandbox, all files go under the conversation's topic d
 
 This skill is platform mechanics, but it is almost always used in service of a scientific question — and that session gets a logbook, per [[obi-logbook]]. Read that skill for the location, format, and content rules; the split is:
 
-- **Everything on this page is plumbing and stays out of the logbook** — endpoints, config JSON shapes, `generate-grid`/`run-batch` calls, polling params, the Known Issues above, auth.
+- **Everything on this page is plumbing and stays out of the logbook** — endpoints, config JSON shapes, `generate-grid`/estimate/launch calls, polling params, the Known Issues above, auth.
 - **The scientific decisions made while using it go in** — see below.
 
 Record, as the session goes:

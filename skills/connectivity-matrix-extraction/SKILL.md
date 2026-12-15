@@ -42,7 +42,7 @@ Read from the environment, never from memory. See [[virtual-lab-manager-api]] an
 ## Pre-requisite: Find the Circuit and its Edge Population
 
 ```
-GET /api/entitycore/circuit?project_id=<project-id>
+GET /api/entitycore/circuit?authorized_project_id=<project-id>   # your project; use authorized_public=true for public data
 ```
 
 A circuit may have several edge populations. If it has exactly one, extraction picks it automatically; if it has more than one, you **must** name the population — otherwise the task raises an error.
@@ -69,7 +69,7 @@ config = ConnectivityMatrixExtractionScanConfig(
 
 The extraction loads the circuit, selects the edge population, and builds a `conntility` `ConnectivityMatrix` where the aggregation is **synapse count per connection** (`agg_func=len` over any edge property). It writes `connectivity_matrix.h5`.
 
-> Loading a large circuit and building its matrix easily exceeds the sandbox's ~30 s tool-call timeout — run it as a background process and poll, per the "Long-running work" section of [[virtual-lab-manager-api]]. The same applies to sweeps.
+> Loading a large circuit and building its matrix easily exceeds the sandbox's ~30 s tool-call timeout — run it as a background process and poll, per the "Long-running work" section of [[obi-sandbox]]. The same applies to sweeps.
 
 ## Field Reference
 

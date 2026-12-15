@@ -1,17 +1,22 @@
 {
   "name": "open-brain-institute",
   "displayName": "Open Brain Institute",
-  "version": "0.1.3",
+  "version": "0.1.7",
   "description": "Execute end-to-end neuroscience workflows on the Open Brain Institute platform: ground a hypothesis in the literature, build custom single-cell and network models, simulate and explore circuit activity, and return reproducible analyses and figures.",
   "author": {
     "name": "Open Brain Institute"
   },
-  "icon": "./assets/logo.jpeg",
+  "icon": "./.claude-plugin/icon.jpg",
   "privacyPolicyUrl": "https://www.openbraininstitute.org/privacy",
   "homepage": "https://www.openbraininstitute.org",
   "documentationUrl": "https://www.openbraininstitute.org/features",
   "supportUrl": "https://www.openbraininstitute.org/contact",
   "termsOfServiceUrl": "https://www.openbraininstitute.org/terms",
   "repository": "https://github.com/openbraininstitute/obi-skills",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "keywords": [
+    "neuroscience",
+    "simulation",
+    "open-brain-institute"
+  ]
 }

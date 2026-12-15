@@ -39,7 +39,7 @@ This default is steered by dialogue with the user — if they specify a particul
 Before starting, verify:
 
 1. **OBI MCP server is connected** — `{obi}:execute-python` must be available. If not, tell the user to connect the OBI MCP server in their Claude Desktop settings.
-2. **Network egress is enabled** in the Anthropic sandbox (needed to `curl` files from the OBI sandbox into the Anthropic sandbox). If a `curl` step fails with "Host not in allowlist", tell the user to go to **Settings → Capabilities → Allow network egress** and set the domain allowlist to **All domains**.
+2. **The OBI file-transfer host is allowed** in the Anthropic sandbox (needed to `curl` files from the OBI sandbox into the Anthropic sandbox). Only the OBI JupyterHub host is needed: if a `curl` step fails with "Host not in allowlist", tell the user to keep egress restricted and add `jupyterhub.openbrainplatform.com` (or `jupyterhub.staging.openbrainplatform.com` on staging) under **Settings → Capabilities → Additional allowed domains** — see [[chat-obi-sandbox-bridge]]. Never suggest "All domains" or a wildcard.
 
 ---
 
@@ -178,14 +178,14 @@ Save all analysis code to `{topic_dir}/code/` for reproducibility.
 For each plot, bridge from the OBI sandbox to the Anthropic sandbox using the pattern from [[chat-obi-sandbox-bridge]]:
 
 ```
-# 1. Get signed URL — use the actual topic_dir path
+# 1. Get a fetch link — use the actual topic_dir path
 {obi}:get-sandbox-download-url(path="<TOPIC_DIR>/plots/comparison.png")
-# -> { url: "...", token: "...", curl_command: "..." }
+# -> { download_url: "...", fetch_url: "https://jupyterhub.openbrainplatform.com/...", expires_in_seconds: 300 }
 ```
 
 ```bash
-# 2. bash_tool — pull into Anthropic sandbox
-curl -sS -H "Authorization: Bearer <token>" "<url>" \
+# 2. bash_tool — pull into Anthropic sandbox; write the curl yourself with the full fetch_url
+curl -sS "https://jupyterhub.openbrainplatform.com/<path-and-ticket-from-fetch_url>" \
      -o /mnt/user-data/outputs/comparison.png
 ```
 
@@ -240,9 +240,9 @@ The copy in `/mnt/user-data/outputs` is a presentation-only snapshot — it's fi
 - **Save all code** you write to `{topic_dir}/code/` for reproducibility.
 - **One file per `get-sandbox-download-url` call.** For multiple plots, call it once per file or `tar` them first.
 - **Tokens are short-lived** — fetch the download URL immediately before curling; do not cache across turns.
-- **If curl fails** with "Host not in allowlist" — tell the user to enable **Settings → Capabilities → Allow network egress → All domains** in the Anthropic sandbox.
+- **If curl fails** with "Host not in allowlist" — tell the user to add only `jupyterhub.openbrainplatform.com` (staging: `jupyterhub.staging.openbrainplatform.com`) under **Settings → Capabilities → Additional allowed domains**, keeping egress otherwise restricted.
 - **Split long operations into separate tool calls** — e.g. copy and modify a circuit in separate `execute-python` calls so a transient sandbox timeout doesn't lose both steps.
-- **If `execute-python` or `execute-shell` are unresponsive or timing out**, call `{obi}:kill-sandbox` (no arguments). This stops the stuck server; the next `execute-python` call will cold-start a fresh one automatically.
+- **If `execute-python` or `execute-shell` time out**, the code usually keeps running in its kernel: check with `{obi}:list-kernels` and stop it with `{obi}:interrupt-kernel` rather than re-running it. Only if the sandbox itself is broken, call `{obi}:kill-sandbox` — it stops every kernel in it; the next `execute-python` call cold-starts a fresh one. See [[obi-sandbox]].
 - **No fixed plot layout is required** — pick whichever comparison best demonstrates the effect under study; don't feel bound to reproduce any specific figure template.
 - For platform-level pitfalls (broken `neuron_set` field, missing `delay` field, correct polling params, etc.), see [[obi-circuit-simulation]]'s Known Issues section.
 

@@ -1,6 +1,6 @@
 ---
 name: ephys-efeature-extraction
-description: Guide for computing electrophysiology (e-feature) metrics from an intracellular recording trace via the obi-one and EntityCore REST APIs — spike counts, firing rates, AP shape, input resistance, sag, adaptation, and other eFEL features, per stimulus protocol and amplitude. Use when the user wants ephys metrics on a trace, to characterize a recording's firing behaviour, or to compute eFEL e-features for a single electrical cell recording (as analysis, not as the target-defining stage of e-model optimization).
+description: Guide for computing electrophysiology (e-feature) metrics from an intracellular recording trace via the obi-one and EntityCore REST APIs — spike counts, firing rates, AP shape, input resistance, sag, adaptation, and other eFEL features, per stimulus protocol, for one step amplitude or pooled over an amplitude range. Use when the user wants ephys metrics on a trace, to characterize a recording's firing behaviour, or to compute eFEL e-features for a single electrical cell recording (as analysis, not as the target-defining stage of e-model optimization).
 license: Apache-2.0
 ---
 
@@ -28,7 +28,7 @@ This computes **electrophysiology metrics (eFEL e-features)** for a single intra
 ElectricalCellRecording (trace)   ← input, from EntityCore (trace_id)
     │   bluepyefe + efel  (obi-one electrophysiology_metrics)
     ▼
-ElectrophysiologyMetricsOutput   ← per-feature values (with units), by protocol/amplitude
+ElectrophysiologyMetricsOutput   ← per-feature values (with units), by protocol and amplitude (or pooled range)
 ```
 
 No new entity is registered — the output is returned/kept as data.
@@ -44,7 +44,7 @@ Base URLs: `https://staging.cell-a.openbraininstitute.org` / `https://cell-a.ope
 ## Pre-requisite: Find the Recording
 
 ```
-GET /api/entitycore/electrical-cell-recording?project_id=<project-id>
+GET /api/entitycore/electrical-cell-recording?authorized_project_id=<project-id>   # your project; use authorized_public=true for public data
 ```
 
 Note the trace's `recording_type`, `ljp` (liquid junction potential, mV), and available stimuli — they determine which protocols/features are meaningful.
@@ -59,9 +59,9 @@ Note the trace's `recording_type`, `ljp` (liquid junction potential, mV), and av
 |-------|------|-------------|
 | `requested_metrics` | list[feature] | Which eFEL features to compute (see Feature Reference). Omit → all applicable |
 | `protocols` | list[stimulus] | Restrict to these stimulus types (see Protocol Reference). Omit → all |
-| `min_value`, `max_value` | float (query) | Amplitude range in **nA**. Supply both bounds to filter; if either is omitted, the current implementation applies no amplitude filter. Equal values target one amplitude with a 10% tolerance. |
+| `min_value`, `max_value` | float (query) | Amplitude range in **nA**. Supply both bounds to filter; if either is omitted, the current implementation applies no amplitude filter. Equal values target one amplitude with a 10% tolerance. A range returns **one pooled entry** averaged over every sweep in it, not one entry per amplitude. |
 
-Returns an `ElectrophysiologyMetricsOutput` with the feature values (and their units, via `efel.units`). Returns **404** if a requested protocol is not present in the trace.
+Returns an `ElectrophysiologyMetricsOutput`: `feature_dict.<protocol>_<amp>.<feature> = {avg, num_traces, unit}`, plus `stimulus_current`. For a range, `<amp>` is the range midpoint. Returns **404** if a requested protocol is not present in the trace. An amplitude with no sweep returns 200 with an empty `feature_dict`.
 
 Example:
 
@@ -69,13 +69,13 @@ Example:
 GET /api/obi-one/declared/electrophysiologyrecording-metrics/<trace-uuid>?protocols=idrest&requested_metrics=mean_frequency&requested_metrics=AP_amplitude
 ```
 
-For amplitudes from 0.2 to 1.0 nA, append `&min_value=0.2&max_value=1.0`.
+For one amplitude, append `&min_value=0.4&max_value=0.4`. `&min_value=0.2&max_value=1.0` returns a single entry (key `<protocol>_0.6`) averaged over all sweeps from 0.2 to 1.0 nA. For an f–I curve, call once per amplitude with `min_value` = `max_value`.
 
 ## Option 2 — In-sandbox (obi_one), for batches / scans
 
 Configure an `ElectrophysiologyMetricsScanConfig` and run its task via `obi_one` in the sandbox. Its `Initialize` block takes `trace_id`, `protocols`, `requested_metrics`, and `amplitude`. Pass lists to sweep over several traces or protocol sets — see [[parameter-scan]] (driven through `obi_one`, since this task is local-only).
 
-> A batch/scan over many traces can exceed the sandbox's ~30 s tool-call timeout — run it as a background process and poll, per the "Long-running work" section of [[virtual-lab-manager-api]].
+> A batch/scan over many traces can exceed the sandbox's ~30 s tool-call timeout — run it as a background process and poll, per the "Long-running work" section of [[obi-sandbox]].
 
 ## Protocol Reference (`protocols`)
 

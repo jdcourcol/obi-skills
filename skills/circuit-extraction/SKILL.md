@@ -22,7 +22,7 @@ This is a launch-system-backed task following the standard scan → estimate →
 
 1. **Generate the campaign** → `POST` to obi-one → creates task-config entities in EntityCore
 2. **Find the child config ID** → `GET` EntityCore
-3. **Estimate cost** (optional) → `POST` to obi-one with the child config ID
+3. **Estimate cost and check the neuron count** → `POST` to obi-one with the child config ID
 4. **Launch** → `POST` to obi-one with the child config ID → registers the sub-circuit
 
 > In the web app this is the **Extract** activity ("Circuit extraction"); it is feature-flagged.
@@ -57,7 +57,8 @@ Base URLs: `https://staging.cell-a.openbraininstitute.org` (staging) / `https://
 ## Pre-requisite: Find the Parent Circuit
 
 ```
-GET /api/entitycore/circuit?project_id=<project-id>
+GET /api/entitycore/circuit?authorized_public=true&scale=<scale>        ← public circuits
+GET /api/entitycore/circuit?authorized_project_id=<project-id>          ← this project's circuits
 ```
 
 Pick a circuit that has morphologies and electrical cell models (`has_morphologies`, `has_electrical_cell_models`) if the extracted circuit is to be biophysically simulated.
@@ -91,15 +92,60 @@ Pick a circuit that has morphologies and electrical cell models (`has_morphologi
   },
   "initialize": {
     "type": "CircuitExtractionScanConfig.Initialize",
-    "circuit": { "type": "CircuitFromID", "id_str": "<parent-circuit-uuid>" }
+    "circuit": { "type": "CircuitFromID", "id_str": "<parent-circuit-uuid>" },
+    "neuron_set": {
+      "type": "BiophysicalNeuronSetReference",
+      "block_dict_name": "neuron_sets",
+      "block_name": "l4_exc"
+    }
   },
   "neuron_sets": {
-    "l4_exc": { "type": "<NeuronSet>", "...": "..." }
+    "l4_exc": {
+      "type": "BiophysicalPopulationIDNeuronSet",
+      "population": "<biophysical node population>",
+      "neuron_ids": { "type": "NamedTuple", "name": "l4_exc", "elements": [512, 957, 1036, 1785] }
+    }
   }
 }
 ```
 
-The **neuron set** is what defines the extraction. If you omit one, the config defaults to `AllBiophysicalNeurons` ("Default: All Biophysical Neurons") — the whole biophysical population — or `AllPointNeurons` for point-neuron circuits. Provide a specific neuron set (by property, node-set name, id list, etc.) to cut out a genuine sub-population.
+The **neuron set** is what defines the extraction, and it only takes effect when **`initialize.neuron_set` references it**. `BiophysicalPopulationIDNeuronSet` ids are 0-based node ids within that population; other neuron-set types select by property, node-set name, etc.
+
+> **An unreferenced neuron set silently extracts the whole parent.** If `initialize.neuron_set` is missing, the `neuron_sets` block is ignored and the config falls back to `AllBiophysicalNeurons` (or `AllPointNeurons` for point-neuron circuits). Validation still passes and generate still returns 200. On prod this turned an intended 8-neuron extraction into the full 4,902-neuron parent (50 credits instead of 5). Always run the count check in Step 3 before launching.
+
+### Choosing which neurons to keep
+
+For a connected pair or a small set with internal connections, look at the parent's edges first (stage the parent per [[obi-circuit-simulation]]), e.g. with `bluepysnap`:
+
+```python
+import bluepysnap
+c = bluepysnap.Circuit(circuit_config_path)
+edges = c.edges["<biophysical pop>__<biophysical pop>__chemical"]   # check c.edges.population_names
+df = edges.get(None, properties=["@source_node", "@target_node"])   # None = all edges
+pairs = df.groupby(["@source_node", "@target_node"]).size()        # synapses per directed connection
+print(pairs.sort_values(ascending=False).head())                   # pick a pre→post with several synapses
+```
+
+For a **5–20-cell set**: start from a reciprocal pair with many synapses, repeatedly add the neighbour with the most connections to the cells already in the set, and count the internal connections before generating. (On prod this gave 8 cells with 29 internal connections / 392 synapses.)
+
+```python
+import pandas as pd
+links = pairs.reset_index(name="n")                                # pre, post, synapses
+src, tgt = "@source_node", "@target_node"
+# 1. reciprocal pair with the most synapses
+recip = links.merge(links, left_on=[src, tgt], right_on=[tgt, src], suffixes=("", "_back"))
+recip = recip[recip[src] < recip[tgt]]
+best = recip.loc[(recip["n"] + recip["n_back"]).idxmax()]
+cells = {int(best[src]), int(best[tgt])}
+# 2. grow: add the neighbour with the most connections to/from the set
+while len(cells) < 8:
+    into = links[links[tgt].isin(cells) & ~links[src].isin(cells)][src]
+    out = links[links[src].isin(cells) & ~links[tgt].isin(cells)][tgt]
+    cells.add(int(pd.concat([into, out]).value_counts().index[0]))
+# 3. check internal connectivity before generating
+internal = links[links[src].isin(cells) & links[tgt].isin(cells)]
+print(sorted(cells), len(internal), "connections,", internal["n"].sum(), "synapses")
+```
 
 ### Response
 
@@ -111,32 +157,42 @@ The **neuron set** is what defines the extraction. If you omit one, the config d
 GET /api/entitycore/task-config?task_config_type=circuit_extraction__config&task_config_generator_id=<campaign-id>
 ```
 
-## Step 3: Estimate Cost (optional)
+## Step 3: Estimate Cost and Check the Neuron Count
 
-`POST /api/obi-one/declared/task/estimate` with `{ "task_type": "circuit_extraction", "config_id": "<child-config-uuid>" }`.
+`POST /api/obi-one/declared/task/estimate` with `{ "task_type": "circuit_extraction", "config_id": "<child-config-uuid>" }` → `{ cost, parameters: { count, ... } }`. Show the user the estimated cost and get their go-ahead before launching (see [[parameter-scan]]).
+
+**Before launching, check that `parameters.count` equals the number of neurons you meant to keep.** If it equals the parent's neuron count, `initialize.neuron_set` is missing or wrong (see the warning in Step 1) — fix the config and regenerate; do not launch.
 
 ## Step 4: Launch the Job
 
 `POST /api/obi-one/declared/task/launch` with `{ "task_type": "circuit_extraction", "config_id": "<child-config-uuid>" }` → `{ task_type, config_id, activity_id, job_id }`.
 
+If launch returns 500 `"Failed to submit task job"`, see [[parameter-scan]], section "When /task/launch returns 500" (`#when-tasklaunch-returns-500`).
 ## Step 5: Monitor and Collect
 
 - **Poll:** `GET /api/obi-one/declared/task/<job-id>`
 - **Stream:** `GET /api/obi-one/declared/task/<job-id>/stream`
 
-On success a new **Circuit** is registered. It links back to the parent via a `derivation` (`root_circuit_id` points to the topmost ancestor, which equals the parent only if the parent is itself a root), and reports its own `number_neurons`, `number_synapses`, `number_connections`, and `scale`.
+On success a new **Circuit** is registered. It links back to the parent via a `derivation` (`root_circuit_id` points to the topmost ancestor, which equals the parent only if the parent is itself a root), and reports its own `number_neurons`, `number_synapses`, `number_connections`, and `scale` (`pair` for 2 neurons, `small` for ≤ 20).
+
+**Node ids are renumbered.** The sub-circuit's node ids start again at 0, so the parent's id 5 may become 1. The mapping is written to `id_mapping.json` in the extracted circuit, per population, as aligned `new_id` / `parent_id` / `original_id` lists; use it whenever you target specific cells afterwards (e.g. a pre/post pair in [[obi-circuit-simulation]]).
 
 ## Field Reference
 
 ### CircuitExtractionScanConfig.Initialize
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `circuit` | `CircuitFromID` | ✓ | Parent SONATA circuit to extract from |
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `circuit` | `CircuitFromID` | ✓ | — | Parent SONATA circuit to extract from |
+| `neuron_set` | `BiophysicalNeuronSetReference` (or another `*NeuronSetReference`) | | all biophysical / all point neurons | Reference to the `neuron_sets` block that defines which cells to keep. **Required in practice** — see the warning in Step 1. |
+| `do_virtual` | bool | | `true` | Also keep the virtual (input) populations that target the kept cells, with their connectivity. |
+| `create_external` | bool | | `true` | Turn non-virtual parent cells outside the set that target the kept cells into a new virtual `external` population. |
+
+With both defaults on, even a 2-neuron extraction carries hundreds of virtual input nodes and thousands of input synapses. Set them to `false` for an isolated sub-circuit.
 
 ### neuron_sets
 
-Dictionary of neuron-set blocks. Each defines a criterion for which cells to keep (by node-set name, property query, id list, or a combined set). Defaults to all biophysical (or all point) neurons if none is given.
+Dictionary of neuron-set blocks. Each defines a criterion for which cells to keep (by node-set name, property query, id list, or a combined set). A block only takes effect when `initialize.neuron_set` references it.
 
 ## Critical: Campaign ID ≠ Launchable Config ID
 

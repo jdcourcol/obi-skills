@@ -1,6 +1,7 @@
 ---
 name: obi-sandbox-auth
-description: Manages authentication against the OBI (Open Brain Institute) auth-manager API from inside the OBI sandbox. Covers three triggers — (1) exchanging the sandbox's built-in OBI_ACCESS_TOKEN once at session start for a persistent token id, (2) minting a fresh access token from that id whenever a credential is needed (no bearer required, no expiry bookkeeping), and (3) obtaining offline-access consent before launching a Neurodamus/CoreNeuron circuit simulation of more than 20 neurons (the point at which obi-one routes the job to cluster resources; Brian2 and inait never need it). Use this skill whenever a task touches the OBI sandbox (execute-python, execute-shell), OBI's auth-manager endpoints, or a simulation launch — do not call these endpoints ad hoc without consulting it first, since ordering and header format matter. OBI_ACCESS_TOKEN expires in minutes, so never treat it as a session-long credential or try to keep it alive.
+description: >-
+  Authentication against the OBI (Open Brain Institute) auth-manager API from inside the OBI sandbox: exchanging the short-lived OBI_ACCESS_TOKEN once per session for a persistent token id, minting fresh access tokens from it, and getting offline-access consent before a job that runs on cluster resources (a Neurodamus/CoreNeuron simulation of more than 20 neurons, or an e-model optimization). Use whenever a task touches the OBI sandbox (execute-python, execute-shell), auth-manager endpoints, or a simulation launch; ordering and header format matter, so consult it before calling these endpoints.
 license: Apache-2.0
 ---
 
@@ -12,7 +13,7 @@ This skill governs how to authenticate against OBI's `auth-manager` API (base pa
 
 ## The model: exchange once, then mint on demand
 
-**`OBI_ACCESS_TOKEN` is an ordinary Keycloak access token and it expires in minutes, not hours.** Do not treat it as a session-long credential, and do not try to keep it alive — access tokens are not designed to be extended. Only the *refresh* token can be long-lived, and auth-manager already vaults that for you.
+**`OBI_ACCESS_TOKEN` is an ordinary Keycloak access token: it is fixed when the sandbox starts and expires an hour later.** New calls and new kernels get the same token; it is not refreshed. Do not treat it as a session-long credential, and do not try to keep it alive — access tokens are not designed to be extended. Only the *refresh* token can be long-lived, and auth-manager already vaults that for you.
 
 So the whole scheme is two steps:
 
@@ -36,7 +37,12 @@ curl -s -w '\nHTTP %{http_code}\n' -X POST \
 
 That `id` is **the UUID of the stored refresh token**, not a session identifier. It is the credential that matters for the rest of the session: hold onto it and feed it to `/v1/access-token` (Trigger 2) whenever you need a usable token. The endpoint exchanges your bearer token with Keycloak, stores the resulting refresh token in auth-manager's vault, and hands back this id.
 
-**If it instead returns `{"error":"Token is not active","code":"token_not_active"}`:** the sandbox's token has already expired. Call the sandbox-kill tool (`kill-sandbox` on the OBI connector) to tear down and recreate the sandbox — this issues a fresh `OBI_ACCESS_TOKEN` automatically — then retry the exchange once.
+**If it instead returns `{"error":"Token is not active","code":"token_not_active"}`:** the sandbox's token has already expired. Call the `kill-sandbox` tool to tear down and recreate the sandbox — this issues a fresh `OBI_ACCESS_TOKEN` automatically — then retry the exchange once. Pass the same `vlab_id`/`project_id`/`sandbox_number` as the code that hit the error; if it refuses because kernels are busy, stop yours with `interrupt-kernel` first (see [[obi-sandbox]]).
+
+**If it returns `HTTP 400` with `"code":"validation_error"` and Keycloak's `"Refresh token not valid as requested_token_type because creating a new session is needed"`:** the access token is still valid, but Keycloak will not mint a refresh token from it. Seen on production with MCP-connector tokens (`azp` claim `obi-mcp`) whose `scope` includes `offline_access`: the connector login is an offline session, which Keycloak will not exchange. Production advertised that scope until 2026-12-09, so connector logins from before then are affected; a token from a current login has scope `openid profile email`:
+1. **Do not kill the sandbox** for this — the new sandbox gets its token from the same connector session and the exchange fails the same way.
+2. Ask the user to sign in again: disconnect and reconnect the OBI connector in their client. If no login page appears, the connector reused its stored offline login: ask them to remove `obi-mcp` under Applications in their account page (`https://cell-a.openbraininstitute.org/auth/realms/SBO/account`), reconnect and log in, then restart the sandbox (`kill-sandbox`, with their OK) so it gets the new token. Retry the exchange once. (Verified 2026-12-09: after removing the grant and logging in again, the exchange returned 200 and `/task/launch` accepted the job.)
+3. If it still fails, carry on with `$OBI_ACCESS_TOKEN` directly as the bearer for EntityCore and obi-one calls. It expires an hour after the sandbox started and is not refreshed; after that every call returns 401 until the sandbox is restarted (`kill-sandbox`, with the user's OK), which issues a new token. Without a persistent token id, Trigger 2 is unavailable and `/api/obi-one/declared/task/launch` will fail with 500 "Failed to submit task job" — see [[parameter-scan]] → "When /task/launch returns 500".
 
 ## Trigger 2 — Any time you need a usable access token
 
@@ -53,20 +59,20 @@ curl -s -w '\nHTTP %{http_code}\n' -X POST \
 
 Note there is **no `Authorization` header** here — this endpoint is unauthenticated by design and mints from the vaulted refresh token. That is precisely why it keeps working after `OBI_ACCESS_TOKEN` has expired, and why no keep-alive mechanism is needed.
 
-**If this fails**, the vaulted refresh token or the underlying SSO session is gone — not a matter of elapsed time since the last call. Recover as in Trigger 1: kill and recreate the sandbox, then redo the exchange to vault a new refresh token.
+**If this fails**, the vaulted refresh token or the underlying SSO session is gone — not a matter of elapsed time since the last call. Recover as in Trigger 1: kill and recreate the sandbox, then redo the exchange to vault a new refresh token. (If Trigger 1 itself failed with the 400 above, you never had a persistent token id; there is nothing to recover here.)
 
 ### What *not* to do
 
-- **Don't poll `refresh-token-id` on a timer as a keep-alive.** `POST /v1/refresh-token-id` requires a valid `Authorization: Bearer` header, so once `OBI_ACCESS_TOKEN` has expired — which happens in minutes — it just returns 401. A scheme that checks in every couple of hours would 401 on every attempt while appearing to be a working refresh loop. It also does not extend the SSO session's idle timer or the vaulted token's lifetime; there is no call here that buys you more time.
-- **Don't infer token validity from elapsed time.** If you genuinely need to test a token rather than just mint a new one, `GET /v1/validate-token` introspects it with Keycloak and returns `{"data":{"valid":true|false}}`. Minting is almost always simpler.
+- **Don't poll `refresh-token-id` on a timer as a keep-alive.** `POST /v1/refresh-token-id` requires a valid `Authorization: Bearer` header, so once `OBI_ACCESS_TOKEN` has expired — an hour after the sandbox started — it just returns 401. A scheme that checks in every couple of hours would 401 on every attempt while appearing to be a working refresh loop. It also does not extend the SSO session's idle timer or the vaulted token's lifetime; there is no call here that buys you more time.
+- **Don't infer token validity from elapsed time.** If you genuinely need to test a token rather than just mint a new one, `GET /v1/validate-token` (with `Authorization: Bearer <token>`; POST returns 405) introspects it with Keycloak and returns `{"data":{"valid":true|false}}`. Minting is almost always simpler.
 
-## Trigger 3 — Offline-access consent before a large simulation
+## Trigger 3 — Offline-access consent before a cluster job
 
-**When:** About to launch a **Neurodamus/CoreNeuron** circuit simulation of **more than 20 neurons**. Do this check before kicking off the simulation job, not after.
+**When:** About to launch a job that runs on **cluster resources**: a **Neurodamus/CoreNeuron** circuit simulation of **more than 20 neurons**, or an **e-model optimization** (`emodel_optimization`, always a cluster job). Do this check before the launch, not after. launch-system asks auth-manager for an *offline* token for every cluster job, so without consent the launch returns 500 "Failed to submit task job" even though `/v1/refresh-token-id` returns 200 and other launches work (production, 2026-12-09: `/v1/offline-token-id` returned 404 `token_not_found`).
 
 Why 20: obi-one derives a circuit's *scale* from its neuron count — `single` (1), `pair` (2), `small` (≤ 20, `MAX_SMALL_MICROCIRCUIT_SIZE`), and `microcircuit` above that. For the NEURON/CoreNeuron simulators, `single`/`pair`/`small` route to `circuit_simulation_neurodamus_machine`, which is session-scoped and needs no offline token; anything larger routes to `circuit_simulation_neurodamus_cluster`, which runs on cluster resources and does require consent. **The routing is automatic** — the caller does not pick machine vs cluster, obi-one derives it from the circuit, so the neuron count is the only thing to check.
 
-**Scope — this applies to Neurodamus/CoreNeuron only.** Brian2 and inait (LearningEngine) simulations have no cluster variant at all, so they never need the offline flow regardless of neuron count.
+**Scope — among simulations, this applies to Neurodamus/CoreNeuron only.** Brian2, NEST and inait (LearningEngine) simulations have no cluster variant at all, so they never need the offline flow regardless of neuron count.
 
 > Not to be confused with the `max_neurons=100` in obi-one's cluster instance table: that picks the `small` vs `large` instance size *once a job is already on the cluster path*. It is not the machine-vs-cluster cutoff and has nothing to do with whether consent is needed.
 
@@ -112,10 +118,10 @@ The difference between the two ids is *what got vaulted*, not how you use them: 
 
 | Step | Endpoint | Method | Auth header | Returns |
 |---|---|---|---|---|
-| 1. Token exchange (once, at session start) | `/token-exchange` | POST | `Authorization: Bearer $OBI_ACCESS_TOKEN` | `data.id` — the persistent token id |
+| 1. Token exchange (once, at session start) | `/token-exchange` | POST | `Authorization: Bearer $OBI_ACCESS_TOKEN` | `data.id` — the persistent token id (on 400 "creating a new session is needed": see Trigger 1) |
 | 2. Mint an access token (every time one is needed) | `/access-token` | POST | `id: <persistent token id>` — **no bearer** | `data.access_token`, `data.expires_in` |
 | 3a. Offline consent URL | `/offline-token` | GET | `Authorization: Bearer $OBI_ACCESS_TOKEN` | `data.consent_url`, `data.session_state_id` |
 | 3c. Offline token id | `/offline-token-id` | POST | `Authorization: Bearer $OBI_ACCESS_TOKEN` | `data.persistent_token_id` |
 | 3d. Mint from the offline id | `/access-token` | POST | `id: <persistent_token_id>` — **no bearer** | `data.access_token`, `data.expires_in` |
 
-`/v1/refresh-token-id` and `/v1/refresh-token` also exist and return a new persistent token id, but both require a valid `Authorization: Bearer` header — so neither is usable once `OBI_ACCESS_TOKEN` has expired, and neither is a keep-alive. `GET /v1/validate-token` introspects a token with Keycloak and returns `data.valid`.
+`/v1/refresh-token-id` and `/v1/refresh-token` also exist and return a new persistent token id, but both require a valid `Authorization: Bearer` header — so neither is usable once `OBI_ACCESS_TOKEN` has expired, and neither is a keep-alive. `/v1/refresh-token-id` looks up the refresh token vaulted for the bearer's session (`session_state_id`) and returns 404 `token_not_found` when there is none; launch-system calls it on every `/task/launch`, which is why launch fails after a failed Trigger 1. `GET /v1/validate-token` introspects a token with Keycloak and returns `data.valid` (POST returns 405).

@@ -95,7 +95,7 @@ It looks attractive because it drops the username and server id, but it **does n
 
 ### Notes
 
-- **The link is bound to the current sandbox instance.** `{server_id}` changes after `{obi}:kill-sandbox` or an idle shutdown, and links minted earlier stop working. Mint them fresh in the session you hand them out in; never copy one from an old transcript, and keep them out of `logbook.md`, which outlives the server (record the plain path there).
+- **The link is bound to the current sandbox instance.** `{server_id}` changes after `{obi}:kill-sandbox` or an idle shutdown, and links minted earlier stop working. Each numbered sandbox (`sandbox_number`) has its own `{server_id}`: mint the link with the same `sandbox_number` as the call that wrote the file. Mint them fresh in the session you hand them out in; never copy one from an old transcript, and keep them out of `logbook.md`, which outlives the server (record the plain path there).
 - **Link files under `/home/jovyan`** — the EFS-backed home where all work belongs (see [[obi-logbook]]). `/tmp` is addressable but vanishes with the container, so linking it is pointless.
 - **Directories work too** — `…/lab/tree/home/jovyan/<topic>/plots/` opens the folder in the file browser. Prefer one directory link over ten file links.
 - **The link opens for that user only**, when logged in. It is not shareable with a colleague.
@@ -119,36 +119,43 @@ https://{domain}/app/virtual-lab/{vlab_id}/{project_id}/workflows?tactivity={act
 ```
 
 - `{vlab_id}`, `{project_id}` — the virtual lab and project the job was launched into. These are the same values as the `virtual-lab-id` / `project-id` request headers, i.e. `$OBI_VLAB_ID` / `$OBI_PROJECT_ID` in the sandbox; see [[virtual-lab-manager-api]]. Read them from the environment rather than from memory — a tool call can be redirected to another project, and a link built from stale ids points at the wrong workspace.
-- `{tactivity}` — the activity tab: `build`, `simulate`, `extract`, or `process`.
+- `{tactivity}` — the activity tab: `build`, `simulate`, `extract`, `optimize`, `validate`, or `process`.
 - `{ttype}` — the workflow's target entity type, from the table below.
 
-**Always send both parameters.** With `ttype` alone the page keeps its default activity tab (`build`) and the listing will not show a simulate/extract/process job.
+**Always send both parameters.** With `ttype` alone the page keeps its default activity tab (`build`) and the listing will not show a job from any other activity.
 
 ### Valid `tactivity` / `ttype` pairs
 
 | `tactivity` | `ttype` | Job it lists |
 |---|---|---|
-| `build` | `ion_channel_modeling_campaign` | Ion channel fitting campaign |
-| `build` | `memodel` | ME-model build |
-| `build` | `single_neuron_synaptome` | Synaptome build |
+| `build` | `ion_channel_build_campaign` | Ion channel fitting campaign (`IonChannelFittingScanConfig`) |
+| `build` | `ion_channel_modeling_campaign` | Ion channel campaigns from before the scan-config editor (legacy) |
+| `build` | `memodel_build_campaign` | ME-model build (`MEModelBuildScanConfig`) |
+| `build` | `build_synaptome_campaign` | Synaptome build (`MEModelSynapticModelPlacementScanConfig`) |
+| `build` | `single_neuron_synaptome` | Synaptome build (legacy builder) |
 | `build` | `em_synapse_mapping_campaign` | Electron-microscopy circuit build |
+| `build` | `circuit_synaptic_physiology_campaign` | Circuit synaptic physiology assignment |
 | `build` | `extracellular_recording_array_campaign` | Extracellular recording array build *(feature-flagged)* |
 | `simulate` | `ion_channel_model_simulation` | Ion channel model simulation |
+| `simulate` | `me_model_circuit_simulation` | Single neuron simulation (`MEModelSimulationScanConfig`) |
+| `simulate` | `single_neuron_circuit_simulation` | Synaptome simulation (`MEModelWithSynapsesCircuitSimulationScanConfig`) |
 | `simulate` | `single_neuron_simulation` | Single neuron simulation (legacy) |
-| `simulate` | `single_neuron_synaptome_simulation` | Synaptome simulation |
-| `simulate` | `single_neuron_circuit_simulation` | Single-neuron circuit simulation |
-| `simulate` | `me_model_circuit_simulation` | ME-model circuit simulation |
+| `simulate` | `single_neuron_synaptome_simulation` | Synaptome simulation (legacy) |
 | `simulate` | `paired_neuron_circuit_simulation` | Paired-neuron circuit simulation |
 | `simulate` | `small_microcircuit_simulation` | Small microcircuit simulation |
 | `simulate` | `microcircuit_simulation` | Microcircuit simulation |
 | `simulate` | `region_circuit_simulation` | Brain-region circuit simulation *(feature-flagged)* |
 | `simulate` | `whole_brain_circuit_simulation` | Whole-brain circuit simulation |
 | `extract` | `circuit_extraction_campaign` | Circuit extraction campaign *(activity is feature-flagged)* |
+| `extract` | `efeature_extraction_campaign` | E-feature extraction (`EModelEFeatureExtractionScanConfig`) |
+| `optimize` | `emodel_optimization_campaign` | E-model optimization |
+| `validate` | `emodel_validation_campaign` | E-model validation |
+| `process` | `circuit_simplification_campaign` | Circuit simplification campaign |
 | `process` | `skeletonization_campaign` | EM mesh skeletonization campaign |
 
 Types that exist in the frontend's catalogue but whose workflows are currently disabled — `me_model_circuit`, `paired_neuron_circuit`, `small_micro_circuit`, `micro_circuit`, `metabolism`, `ngv_unit`, `ngv_circuit`, `brain_region`, `brain_system`, `whole_brain` — have no jobs to list; don't build links to them.
 
-> Source of truth in `core-web-app`, if a type is missing or a flag has changed: query keys in `src/ui/segments/workflows/elements/workflow-activity.tsx` (`tactivity` / `ttype`), the workflow registries in `src/ui/segments/workflows/config/activities/{build,simulate,extract,process}.ts`, and the type values in `src/api/entitycore/types/extended-entity-type.ts`.
+> Source of truth in `core-web-app`, if a type is missing or a flag has changed: query keys in `src/ui/segments/workflows/elements/workflow-activity.tsx` (`tactivity` / `ttype`), the workflow registries in `src/ui/segments/workflows/config/activities/{build,simulate,extract,optimize,validate,process}.ts`, and the type values in `src/api/entitycore/types/{entity-type,extended-entity-type}.ts`. The table above was checked against them on 2026-12-08.
 
 ### Also link the campaign entity
 
