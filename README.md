@@ -39,7 +39,7 @@ npx skills add openbraininstitute/obi-skills
 
 # Claude plugin
 
-The `open-brain-institute` plugin bundles all skills above with the production OBI MCP server, registered as `obi` (`https://cell-a.openbraininstitute.org/api/agent-ts/mcp`). (You may also see this server called `neuroagent`; it is the same server.) The plugin is distributed through this repository, which doubles as a plugin marketplace named `obi`.
+The `open-brain-institute` plugin bundles all skills above with the **staging** OBI MCP server, registered as `obi` (`https://staging.cell-a.openbraininstitute.org/api/agent-ts/mcp`). This fork points at staging; upstream points at production. Sign-in uses CIMD (Client ID Metadata Documents): no OAuth client ID is preconfigured, and each client identifies itself with its own metadata URL. (You may also see this server called `neuroagent`; it is the same server.) The plugin is distributed through this repository, which doubles as a plugin marketplace named `obi`.
 
 ## Install in Claude Code
 
@@ -81,14 +81,14 @@ git archive --format=zip -o dist/open-brain-institute.zip HEAD -- \
   ':(glob)skills/*/SKILL.md' ':(glob)skills/*/references/*.md'
 ```
 
-This builds `dist/open-brain-institute.zip` from **committed files at HEAD**. The ZIP contains the portable manifests, license, shared skill guides and references, and the OBI icon from `assets/`. The root `mcp.json` declares the production endpoint with Streamable HTTP. The package uses the repository's plugin name and release version. Keep the version in `plugin.json` in sync with the Claude manifest.
+This builds `dist/open-brain-institute.zip` from **committed files at HEAD**. The ZIP contains the portable manifests, license, shared skill guides and references, and the OBI icon from `assets/`. The root `mcp.json` declares the staging endpoint with Streamable HTTP. The package uses the repository's plugin name and release version. Keep the version in `plugin.json` in sync with the Claude manifest.
 
 ### Before directory submission
 
 - **Publisher and availability.** OBI must select its verified publisher identity, confirm supported countries, and declare any payments, including where they occur.
 - **Policy coverage.** The listing links to OBI's published contact, privacy, and terms pages. Confirm coverage of sign-in, data sent through ChatGPT and MCP, research files, and sandbox storage and deletion.
 - **Reviewer access and evidence.** Prepare a dedicated account and project with sample data. Verify five positive and three negative cases against the submitted tools and record a reviewer-accessible walkthrough. The example prompts in the manifest describe workflows. Review credentials belong in the portal's secure fields.
-- **Connection and portal checks.** Configure OAuth in the portal with the existing public client ID `obi-mcp` from `.mcp.json` and the scopes advertised by the endpoint (`openid profile email`). Verify domain ownership, the OpenAI redirect, a read-only project lookup, tool annotations and scans, and the imported listing. Complete the required attestations before submitting.
+- **Connection and portal checks.** Configure OAuth in the portal with CIMD as the client registration method and the scopes advertised by the endpoint (`openid profile email`). ChatGPT then sends `https://chatgpt.com/oauth/client.json` as its client ID and redirects to `https://chatgpt.com/connector_platform_oauth_redirect`. Keycloak's CIMD policy must list `chatgpt.com` (and `persistent.oaistatic.com`, the host of the document's `logo_uri`) as trusted domains. Verify domain ownership, the OpenAI redirect, a read-only project lookup, tool annotations and scans, and the imported listing. Complete the required attestations before submitting.
 
 # Licence
 
