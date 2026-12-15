@@ -3,7 +3,7 @@
   "mcpServers": {
     "obi": {
       "type": "streamable-http",
-      "url": "https://cell-a.openbraininstitute.org/api/agent-ts/mcp"
+      "url": "https://staging.cell-a.openbraininstitute.org/api/agent-ts/mcp"
     }
   }
 }
