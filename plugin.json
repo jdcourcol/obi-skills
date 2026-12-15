@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "open-brain-institute",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Computational neuroscience workflows for the Open Brain Institute platform.",
   "author": {
     "name": "Open Brain Institute"
